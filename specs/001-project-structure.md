@@ -11,10 +11,10 @@
 
 | Component | Technology |
 |-----------|------------|
-| GUI Framework | PyQt |
+| GUI Framework | PyQt6 (>=6.4) |
 | Voice Recognition | Vosk (offline) |
 | Window Management | win32 APIs |
-| Cross-process Input | pywinauto / win32 |
+| Cross-process Input | win32api (primary); pywinauto (fallback for operations unsupported by win32) |
 | System Tray | PyQt QSystemTrayIcon |
 
 ## 3. Core Functionality
@@ -36,7 +36,7 @@
 
 ### 5.1 Voice Pipeline
 - **Audio Capture**: Acquires audio frames from microphone, emits AudioFrame events
-- **Speech Decoder**: Consumes AudioFrame, emits TextEvent (partial/final)
+- **Speech Decoder**: Consumes AudioFrame; emits partial TextEvents for UI display only and final TextEvents to the Command Controller
 
 ### 5.2 Command Interpretation
 - **Command Controller**: Normalizes final text into CommandIntent with intent_name, parameters, target hint
@@ -45,7 +45,7 @@
 - **Action Planner**: Converts CommandIntent into ActionPlan (KeystrokeAction or WindowAction)
 
 ### 5.4 Execution & Routing
-- **Window Manager**: Resolves targets, decides between keystroke dispatch or window operation
+- **Window Manager**: Resolves targets and routes the typed ActionPlan produced by the Action Planner to the appropriate executor
 - **Keystroke Dispatcher**: Delivers keystroke sequences to target window
 - **Window Operations**: Performs local window management (focus, bring-to-front, move/resize)
 
@@ -73,25 +73,25 @@ Voice Input → Audio Capture → Speech Decoder → TextEvent
 ### Global States
 - Idle: not listening
 - Listening: capturing audio + decoding
-- Error: subsystem failed but app remains controllable
+- Error: one or more subsystems have failed; the tray icon and main window remain responsive, but the affected subsystem is disabled until restarted
 
 ### Subsystem States
 - AudioCapture: stopped | running | error
 - CommandExecution: disabled | enabled | error
 - Decoder: ready | processing | error
-- Config: loaded | invalid | migrating
+- Config: loaded | invalid | migrating; on migration failure the system MUST roll back to the previous version and enter Config: invalid
 - WindowDiscovery: ready | scanning | error
 
 ## 8. Domain Model
 
 ### Core Types
 - **AudioStream**: Stream of audio frames with timestamps and lifecycle markers
-- **TextEvent**: partial_text?, final_text?, confidence?, timestamp
+- **TextEvent**: partial_text?, final_text?, confidence?, timestamp — the Command Controller MUST reject commands whose confidence falls below a configurable threshold
 - **Command**: name, args, target?, raw_text, timestamp
 - **TargetSelector**: active window, title match, or application identifier
 - **ActionPlan**: Ordered list of Actions
 - **Action**: KeystrokeAction | WindowAction | CompositeAction
-- **ExecutionResult**: success | failure | rejected, reason?, telemetry?
+- **ExecutionResult**: success | failure | rejected, reason?
 
 ## 9. Project Structure
 
@@ -137,17 +137,17 @@ pokerlord/
 ## 10. Platform Profile Structure
 
 Each platform profile defines:
-1. Window identification rules (ordered, deterministic)
+1. Window identification rules (ordered, evaluated top-to-bottom); if no rule matches, the command MUST be rejected with ExecutionResult: rejected, reason: no_target_matched
 2. Target selection policy (foreground, most-recently-active, named table)
 3. Command-to-keystroke mappings
-4. Per-user overrides support
+4. Per-Windows-user overrides (config scoped to AppData per OS user account)
 
 ## 11. Constraints
 
 - Windows 10/11 only
 - Python 3.11+
 - Offline Vosk models only (no cloud APIs)
-- No administrator privileges required
+- Does not require administrator privileges (no UAC elevation prompt); running as admin is permitted but not required
 - No system registry modifications
-- Fail safely with graceful error handling
+- The application MUST NOT crash on subsystem failure; any unhandled exception in a subsystem MUST be caught, logged, and transition that subsystem to its error state without terminating the process
 - No test writing (per CONSTITUTION.md)
