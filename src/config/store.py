@@ -40,6 +40,10 @@ class ConfigStore:
         logger.info("Config loaded from %s.", self.path)
         return self.data
 
+    def get(self, key: str, default: any = None) -> any:
+        """Get a value from the config by key."""
+        return self.data.get(key, default)
+
     def _write(self, data: dict) -> None:
         with open(self.path, "w", encoding="utf-8") as f:
             json.dump(data, f, indent=2)

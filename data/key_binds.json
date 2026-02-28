@@ -1,4 +1,7 @@
 {
+    "global": {
+        "tile_windows": "ctrl+shift+t"
+    },
     "pokerstars": {
         "fold": "f",
         "check_call": "c",

@@ -121,10 +121,13 @@ KEY_BINDS_PATH = os.path.join(DATA_DIR, "key_binds.json")
 class KeyBindStore:
     """Load, merge, persist, and query platform key bindings."""
 
-    # -- M2-T1 --------------------------------------------------------------
     def __init__(self, path: str = KEY_BINDS_PATH) -> None:
         self.path = path
         self.data: dict = {}
+
+    def get(self, section: str, default: any = None) -> any:
+        """Get a top-level section from the key bindings."""
+        return self.data.get(section, default)
 
     # -- M2-T5 --------------------------------------------------------------
     def _write(self, data: dict) -> None:
@@ -204,6 +207,7 @@ class KeyBindStore:
                     merged[platform][action] = value
 
         # Preserve any user-added platform sections not in defaults.
+        # This now also includes the "global" section.
         for platform, actions in loaded.items():
             if platform not in DEFAULTS:
                 merged[platform] = actions
@@ -223,7 +227,7 @@ class KeyBindStore:
         return self.data
 
     # -- M3-T1 --------------------------------------------------------------
-    def get(self, platform: str, action: str) -> str:
+    def get_action(self, platform: str, action: str) -> str:
         """Return the key binding for a flat action.
 
         Raises ``KeyError`` with a descriptive message if the platform or

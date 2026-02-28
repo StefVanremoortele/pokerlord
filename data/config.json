@@ -1,1 +1,25 @@
-{}
+{
+  "active_platforms": [
+    "pokerstars",
+    "ggpoker",
+    "unibet",
+    "coinpoker"
+  ],
+  "platforms": {
+    "pokerstars": {
+      "window_title_substring": "PokerStars"
+    },
+    "ggpoker": {
+      "window_title_substring": ": Buy-in"
+    },
+    "unibet": {
+      "window_title_substring": ": Buy-in"
+    },
+    "coinpoker": {
+      "window_title_substring": ": Buy-in"
+    }
+  },
+  "tiling": {
+    "hotkey_monitor_index": 2
+  }
+}
