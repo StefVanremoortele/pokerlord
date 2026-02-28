@@ -4,7 +4,13 @@ operations."""
 import logging
 
 from src.config.store import ConfigStore
-from src.windows.manager import list_monitors, list_windows, MonitorInfo, WindowManager
+from src.windows.manager import (
+    list_monitors,
+    list_windows,
+    MonitorInfo,
+    Window,
+    WindowManager,
+)
 from src.windows.operations import tile_windows
 
 
@@ -73,7 +79,19 @@ class TilingService:
                     "Platform '%s' has no 'window_title_substring' set.", platform_id
                 )
                 continue
-            all_windows.extend(list_windows(title_substring=substring))
+            platform_windows = list_windows(title_substring=substring)
+            all_windows.extend(
+                [
+                    Window(
+                        hwnd=w.hwnd,
+                        title=w.title,
+                        platform=platform_id,
+                        is_active=w.is_active,
+                        last_focused=w.last_focused,
+                    )
+                    for w in platform_windows
+                ]
+            )
 
         return all_windows
 

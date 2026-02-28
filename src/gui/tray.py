@@ -4,7 +4,13 @@ import logging
 import os
 
 from PyQt6.QtGui import QAction, QIcon
-from PyQt6.QtWidgets import QApplication, QInputDialog, QMenu, QSystemTrayIcon
+from PyQt6.QtWidgets import (
+    QApplication,
+    QInputDialog,
+    QMenu,
+    QMessageBox,
+    QSystemTrayIcon,
+)
 
 from src.services.tiling import TilingService
 from src.windows.manager import list_monitors, MonitorInfo
@@ -34,6 +40,8 @@ class TrayController:
         tiling_service: TilingService,
         quit_callback,
         debug_command_callback=None,
+        action_commands: list | None = None,
+        action_command_callback=None,
     ) -> None:
         """
         Parameters
@@ -55,6 +63,8 @@ class TrayController:
         self._tiling_service = tiling_service
         self._quit_callback = quit_callback
         self._debug_command_callback = debug_command_callback
+        self._action_commands = action_commands or []
+        self._action_command_callback = action_command_callback
 
         icon = self._load_icon()
         self._tray = QSystemTrayIcon(icon)
@@ -105,10 +115,24 @@ class TrayController:
             debug_action.triggered.connect(self._on_debug_command)
             menu.addSeparator()
 
+        if self._action_command_callback is not None and self._action_commands:
+            commands_menu = menu.addMenu("Commands")
+            self._populate_commands_menu(commands_menu)
+            menu.addSeparator()
+
         quit_action = menu.addAction("Quit")
         quit_action.triggered.connect(self._on_quit)
 
         return status_action, menu
+
+    def _populate_commands_menu(self, commands_menu: QMenu) -> None:
+        commands_menu.clear()
+        for command in self._action_commands:
+            label = command.label
+            action = commands_menu.addAction(label)
+            action.triggered.connect(
+                lambda checked=False, cmd=command: self._on_action_command_selected(cmd)
+            )
 
     def _populate_tile_menu(self, tile_menu: QMenu) -> None:
         """Clear and refill the tiling submenu with current monitors."""
@@ -153,6 +177,59 @@ class TrayController:
         if accepted and text:
             logger.debug("Debug trigger fired with text=%r", text)
             self._debug_command_callback(text)
+
+    def _on_action_command_selected(self, command) -> None:
+        if self._action_command_callback is None:
+            return
+
+        confirmation_state = "not_required"
+        if command.requires_confirmation:
+            reply = QMessageBox.question(
+                None,
+                "Confirm Command",
+                f"Run '{command.label}'?",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No,
+            )
+            if reply != QMessageBox.StandardButton.Yes:
+                confirmation_state = "dismissed"
+            else:
+                confirmation_state = "confirmed"
+
+        if confirmation_state != "dismissed":
+            self._show_command_feedback("pending", f"Running: {command.label}")
+        result = self._action_command_callback(command.command_id, confirmation_state)
+        if result is None:
+            self._show_command_feedback(
+                "failure",
+                "Failed: command handler unavailable. Next: restart the app and retry.",
+            )
+            return
+        self._show_command_feedback(result.status, result.message)
+
+    def _show_command_feedback(self, status: str, message: str) -> None:
+        if status == "pending":
+            self._status_action.setText("Status: Command running")
+            self._tray.setToolTip(f"Tablelord — {message}")
+            self._tray.showMessage(
+                "Action Command", message, QSystemTrayIcon.MessageIcon.NoIcon
+            )
+            return
+
+        title = "Action Command"
+        icon = QSystemTrayIcon.MessageIcon.NoIcon
+        if status == "success":
+            self._status_action.setText("Status: Command succeeded")
+            icon = QSystemTrayIcon.MessageIcon.Information
+        elif status == "cancelled":
+            self._status_action.setText("Status: Command cancelled")
+            icon = QSystemTrayIcon.MessageIcon.Warning
+        else:
+            self._status_action.setText("Status: Command failed")
+            icon = QSystemTrayIcon.MessageIcon.Critical
+
+        self._tray.setToolTip(f"Tablelord — {message}")
+        self._tray.showMessage(title, message, icon)
 
     def _on_quit(self) -> None:
         logger.info("Quit requested from tray.")

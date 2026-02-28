@@ -21,7 +21,7 @@
         "auto_fold": "F1"
     },
     "ggpoker": {
-        "fold": "f1",
+        "fold": "F1",
         "check_call": "q",
         "raise_bet": "r",
         "bet_sizing": {

@@ -14,13 +14,13 @@
       "window_title_substring": "PokerStars"
     },
     "ggpoker": {
-      "window_title_substring": "NL Hold'em"
+      "window_title_substring": ": Buy-in"
     },
     "unibet": {
-      "window_title_substring": ": Buy-in"
+      "window_title_substring": "unibetstring"
     },
     "coinpoker": {
-      "window_title_substring": ": Buy-in"
+      "window_title_substring": "coinpokerstr"
     }
   },
   "tiling": {

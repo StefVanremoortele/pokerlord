@@ -29,6 +29,7 @@ class Window:
 
     hwnd: int
     title: str
+    platform: str | None = None
     is_active: bool = False
     last_focused: float = 0.0
 
@@ -79,6 +80,7 @@ class WindowManager:
                     self._windows[hwnd] = Window(
                         hwnd=window.hwnd,
                         title=window.title,
+                        platform=window.platform,
                         is_active=(hwnd == active_hwnd),
                         last_focused=window.last_focused,
                     )
@@ -95,6 +97,7 @@ class WindowManager:
                         self._windows[hwnd] = Window(
                             hwnd=window.hwnd,
                             title=window.title,
+                            platform=window.platform,
                             is_active=False,
                             last_focused=window.last_focused,
                         )

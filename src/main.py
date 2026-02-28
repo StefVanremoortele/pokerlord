@@ -16,7 +16,9 @@ from PyQt6.QtWidgets import QApplication
 import keyboard
 
 from src.app_state import AppState
+from src.actions.planner import plan_command
 from src.commands.controller import CommandController
+from src.commands.action_panel import ActionPanelCommandInvoker
 from src.config.key_binds import KeyBindStore
 from src.config.store import ConfigStore
 from src.gui.tray import TrayController
@@ -24,6 +26,7 @@ from src.gui.widgets.active_window_border import ActiveWindowBorder
 
 # from src.gui.widgets.window_picker import WindowPicker # No longer needed
 from src.services.tiling import TilingService
+from src.windows.dispatcher import dispatch as dispatch_keystroke
 from src.windows.manager import list_windows, list_monitors, MonitorInfo
 from src.windows.operations import cycle_next, cycle_prev, tile_windows
 
@@ -81,6 +84,15 @@ def main() -> None:
     # --- Tiling Service ------------------------------------------------------
     tiling_service = TilingService(config_store, app_state.window_manager)
 
+    action_panel_invoker: ActionPanelCommandInvoker | None = None
+    if command_controller is not None:
+        action_panel_invoker = ActionPanelCommandInvoker(
+            command_controller=command_controller,
+            tiling_service=tiling_service,
+            window_manager=app_state.window_manager,
+            active_border=active_border,
+        )
+
     # --- Hotkey relay ---------------------------------------------------------
     # The keyboard library fires callbacks on its own background thread.
     # Calling Win32 APIs (SetForegroundWindow, AttachThreadInput) or Qt widget
@@ -92,6 +104,7 @@ def main() -> None:
         tile = pyqtSignal()
         cycle_fwd = pyqtSignal()
         cycle_bwd = pyqtSignal()
+        test_fold = pyqtSignal()
 
     relay = _HotkeyRelay()
 
@@ -128,6 +141,14 @@ def main() -> None:
         except Exception as exc:
             logger.error("Error during cycle-prev: %s", exc)
 
+    @relay.test_fold.connect
+    def _do_test_fold() -> None:
+        logger.debug("Test fold hotkey pressed.")
+        try:
+            debug_command("fold")
+        except Exception as exc:
+            logger.error("Error during test fold command dispatch: %s", exc)
+
     try:
         global_binds = key_bind_store.get("global", {})
 
@@ -146,6 +167,9 @@ def main() -> None:
             keyboard.add_hotkey(cycle_prev_key, relay.cycle_bwd.emit)
             logger.info("Registered cycle-prev hotkey: %s", cycle_prev_key)
 
+        keyboard.add_hotkey("ctrl+q", relay.test_fold.emit)
+        logger.info("Registered test fold hotkey: ctrl+q")
+
     except Exception as exc:
         logger.error("Failed to register hotkeys: %s", exc)
         app_state.set_error("Hotkey Registration", exc)
@@ -157,7 +181,43 @@ def main() -> None:
                 "Debug command ignored — CommandController failed to initialize."
             )
             return
-        command_controller.process_text(text)
+
+        intent = command_controller.process_text(text)
+        if intent is None:
+            logger.info("Debug command rejected: %r", text)
+            return
+
+        windows = tiling_service.list_active_platform_windows()
+        app_state.window_manager.update_windows(windows)
+
+        action = plan_command(intent, app_state.window_manager, key_bind_store)
+        if action is None:
+            logger.warning(
+                "Debug command could not be planned: intent=%s raw_text=%r",
+                intent.intent_name,
+                text,
+            )
+            return
+
+        result = dispatch_keystroke(action, app_state.window_manager)
+        logger.info(
+            "Debug command dispatched: intent=%s status=%s reason=%s",
+            intent.intent_name,
+            result.status,
+            result.reason,
+        )
+
+    def action_command(command_id: str, confirmation_state: str):
+        if action_panel_invoker is None:
+            logger.warning(
+                "Action command ignored — ActionPanelCommandInvoker not initialized."
+            )
+            return None
+        return action_panel_invoker.invoke(
+            command_id=command_id,
+            confirmation_state=confirmation_state,
+            actor_id="tray_user",
+        )
 
     # --- Tray ----------------------------------------------------------------
     def quit_app() -> None:
@@ -170,6 +230,12 @@ def main() -> None:
         tiling_service=tiling_service,
         quit_callback=quit_app,
         debug_command_callback=debug_command,
+        action_commands=(
+            command_controller.get_action_panel_catalog()
+            if command_controller is not None
+            else []
+        ),
+        action_command_callback=action_command,
     )
 
     # Reflect initial state on tray (listener fires on future changes only)

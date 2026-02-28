@@ -19,9 +19,22 @@ Initial vocabulary (spec 005):
 import logging
 import time
 
+from dataclasses import dataclass
+
 from src.commands.intent import CommandIntent
 
 logger = logging.getLogger(__name__)
+
+
+@dataclass(frozen=True)
+class ActionPanelCommand:
+    """Metadata for a command exposed in the tray Action Panel."""
+
+    command_id: str
+    label: str
+    intent_name: str
+    requires_confirmation: bool = False
+    group: str | None = None
 
 
 class CommandController:
@@ -43,6 +56,30 @@ class CommandController:
                 "intent_name": "fold",
                 "parameters": {},
             },
+        }
+
+        self._action_panel_catalog: dict[str, ActionPanelCommand] = {
+            "tile_windows": ActionPanelCommand(
+                command_id="tile_windows",
+                label="Tile Windows",
+                intent_name="tile_windows",
+                requires_confirmation=False,
+                group="Window Management",
+            ),
+            "cycle_next": ActionPanelCommand(
+                command_id="cycle_next",
+                label="Cycle Next Window",
+                intent_name="cycle_next",
+                requires_confirmation=False,
+                group="Window Management",
+            ),
+            "cycle_prev": ActionPanelCommand(
+                command_id="cycle_prev",
+                label="Cycle Previous Window",
+                intent_name="cycle_prev",
+                requires_confirmation=False,
+                group="Window Management",
+            ),
         }
 
     # ------------------------------------------------------------------
@@ -77,3 +114,25 @@ class CommandController:
         )
 
         return intent
+
+    def get_action_panel_catalog(self) -> list[ActionPanelCommand]:
+        """Return Action Panel command metadata in stable insertion order."""
+        return list(self._action_panel_catalog.values())
+
+    def get_action_panel_command(self, command_id: str) -> ActionPanelCommand | None:
+        """Return Action Panel command metadata by ID."""
+        return self._action_panel_catalog.get(command_id)
+
+    def intent_from_action_command(self, command_id: str) -> CommandIntent | None:
+        """Build a CommandIntent from an Action Panel command ID."""
+        command = self.get_action_panel_command(command_id)
+        if command is None:
+            return None
+
+        return CommandIntent(
+            intent_name=command.intent_name,
+            parameters={},
+            target_hint=None,
+            raw_text=f"action_panel:{command.command_id}",
+            timestamp=time.time(),
+        )

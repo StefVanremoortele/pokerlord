@@ -1,12 +1,15 @@
 """Cross-process keystroke dispatch."""
 
+import ctypes
 import logging
+import time
 from dataclasses import dataclass
 from typing import Literal
 
 import win32api
 import win32con
 import win32gui
+import win32process
 
 from src.actions.keystroke import KeystrokeAction
 from src.windows.manager import WindowManager
@@ -72,16 +75,77 @@ def _get_vk_code(key: str) -> int | None:
 
 
 def _send_key(hwnd: int, key: str) -> None:
-    """Send a single keydown + keyup to *hwnd* via PostMessage."""
+    """Send a single key to *hwnd* with a foreground-input fallback."""
     vk = _get_vk_code(key)
     if vk is None:
         logger.warning("Unknown key %r — skipping.", key)
         return
+
+    # Try legacy PostMessage first.
     # lParam for WM_KEYDOWN: repeat=1, scan=0, previous=up, transition=down
     win32api.PostMessage(hwnd, win32con.WM_KEYDOWN, vk, 0x00000001)
     # lParam for WM_KEYUP:   repeat=1, scan=0, previous=down, transition=up
     win32api.PostMessage(hwnd, win32con.WM_KEYUP, vk, 0xC0000001)
-    logger.debug("Sent key %r (vk=0x%02X) to hwnd=%d.", key, vk, hwnd)
+
+    # Many apps ignore posted messages; fallback to foreground input.
+    if _focus_window(hwnd):
+        _release_modifiers()
+        time.sleep(0.08)
+        _send_input_key(vk)
+        logger.debug(
+            "Sent key %r (vk=0x%02X) to hwnd=%d via PostMessage + keybd_event.",
+            key,
+            vk,
+            hwnd,
+        )
+    else:
+        logger.debug(
+            "Sent key %r (vk=0x%02X) to hwnd=%d via PostMessage only (focus failed).",
+            key,
+            vk,
+            hwnd,
+        )
+
+
+def _focus_window(hwnd: int) -> bool:
+    """Bring *hwnd* to foreground so hardware-like key events land there."""
+    try:
+        if win32gui.IsIconic(hwnd):
+            win32gui.ShowWindow(hwnd, win32con.SW_RESTORE)
+
+        shell_hwnd = win32gui.FindWindow("Shell_TrayWnd", None)
+        cur_tid = win32api.GetCurrentThreadId()
+        shell_tid = (
+            win32process.GetWindowThreadProcessId(shell_hwnd)[0] if shell_hwnd else None
+        )
+        if shell_tid and shell_tid != cur_tid:
+            ctypes.windll.user32.AttachThreadInput(shell_tid, cur_tid, True)
+        try:
+            win32gui.SetForegroundWindow(hwnd)
+        finally:
+            if shell_tid and shell_tid != cur_tid:
+                ctypes.windll.user32.AttachThreadInput(shell_tid, cur_tid, False)
+
+        return win32gui.GetForegroundWindow() == hwnd
+    except Exception as exc:
+        logger.warning("Could not focus hwnd=%d before key send: %s", hwnd, exc)
+        return False
+
+
+def _send_input_key(vk: int) -> None:
+    """Send virtual key using keybd_event down/up."""
+    win32api.keybd_event(vk, 0, 0, 0)
+    time.sleep(0.02)
+    win32api.keybd_event(vk, 0, win32con.KEYEVENTF_KEYUP, 0)
+
+
+def _release_modifiers() -> None:
+    """Release common modifiers that may still be held from hotkeys."""
+    modifier_vks = [win32con.VK_CONTROL, win32con.VK_SHIFT, win32con.VK_MENU]
+    for vk in modifier_vks:
+        state = win32api.GetAsyncKeyState(vk)
+        if state & 0x8000:
+            win32api.keybd_event(vk, 0, win32con.KEYEVENTF_KEYUP, 0)
 
 
 # ---------------------------------------------------------------------------
