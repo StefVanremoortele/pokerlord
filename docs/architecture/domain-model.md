@@ -41,3 +41,18 @@ An ordered plan of actions to execute.
 - status: success | failure | rejected
 - reason: optional
 - telemetry: optional metadata
+
+### Window
+Represents a managed window and its state.
+- hwnd: integer
+- title: string
+- is_active: boolean
+- last_focused: timestamp
+
+### MonitorInfo
+Information about a connected monitor.
+- index: integer
+- handle: integer (OS-specific)
+- device_name: string
+- full_rect: tuple (left, top, right, bottom)
+- work_rect: tuple (left, top, right, bottom)

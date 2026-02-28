@@ -24,11 +24,58 @@ class MonitorInfo:
 
 
 @dataclass(frozen=True)
-class WindowInfo:
-    """Information about an open window."""
+class Window:
+    """Represents a managed window and its state."""
 
     hwnd: int
     title: str
+    is_active: bool = False
+    last_focused: float = 0.0
+
+
+class WindowManager:
+    """Manages the state of tracked windows."""
+
+    def __init__(self):
+        self._windows: dict[int, Window] = {}
+        self._active_hwnd: int | None = None
+
+    def update_windows(self, windows: list[WindowInfo]) -> None:
+        """Update the list of tracked windows."""
+        self._windows = {w.hwnd: Window(hwnd=w.hwnd, title=w.title) for w in windows}
+        self._update_active_window()
+
+    def get_active_window(self) -> Window | None:
+        """Return the active window."""
+        if self._active_hwnd:
+            return self._windows.get(self._active_hwnd)
+        return None
+
+    def get_all_windows(self) -> list[Window]:
+        """Return all tracked windows."""
+        return list(self._windows.values())
+
+    def _update_active_window(self) -> None:
+        """Update which window is considered active."""
+        try:
+            active_hwnd = win32gui.GetForegroundWindow()
+            if active_hwnd in self._windows:
+                if self._active_hwnd != active_hwnd:
+                    self._active_hwnd = active_hwnd
+                    logger.debug(
+                        f"Active window changed to: {self._windows[active_hwnd].title}"
+                    )
+                # Update all windows' active state
+                for hwnd, window in self._windows.items():
+                    self._windows[hwnd] = Window(
+                        hwnd=window.hwnd,
+                        title=window.title,
+                        is_active=(hwnd == active_hwnd),
+                        last_focused=window.last_focused,  # Keep old value for now
+                    )
+        except Exception as e:
+            logger.error(f"Could not get active window: {e}")
+            self._active_hwnd = None
 
 
 def list_monitors() -> list[MonitorInfo]:

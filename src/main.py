@@ -22,6 +22,7 @@ from src.config.store import ConfigStore
 from src.gui.tray import TrayController
 
 # from src.gui.widgets.window_picker import WindowPicker # No longer needed
+from src.services.tiling import TilingService
 from src.windows.manager import list_windows, list_monitors, MonitorInfo
 from src.windows.operations import tile_windows
 
@@ -73,70 +74,14 @@ def main() -> None:
     except Exception as exc:
         app_state.set_error("CommandController", exc)
 
-    # --- Tiling Pipeline -----------------------------------------------------
-    def tile_windows_pipeline(monitor: MonitorInfo) -> None:
-        try:
-            active_platform_ids = config_store.get("active_platforms", [])
-            if not active_platform_ids:
-                logger.warning("No 'active_platforms' set in config.")
-                return
-
-            all_windows_to_tile = []
-            platforms = config_store.get("platforms", {})
-
-            for platform_id in active_platform_ids:
-                platform_config = platforms.get(platform_id)
-                if not platform_config:
-                    logger.warning(f"No config found for platform '{platform_id}'.")
-                    continue
-
-                substring = platform_config.get("window_title_substring")
-                if not substring:
-                    logger.warning(
-                        f"Platform '{platform_id}' has no 'window_title_substring' set."
-                    )
-                    continue
-
-                windows = list_windows(title_substring=substring)
-                all_windows_to_tile.extend(windows)
-                logger.debug(
-                    f"Found {len(windows)} windows for platform '{platform_id}' "
-                    f"with substring '{substring}'."
-                )
-
-            if not all_windows_to_tile:
-                logger.info("No visible windows found for any active platform.")
-                return
-
-            # Remove duplicates in case substrings overlap
-            hwnds = sorted(list(set(w.hwnd for w in all_windows_to_tile)))
-
-            logger.debug(
-                f"Auto-tiling {len(hwnds)} total windows on {monitor.device_name}."
-            )
-            tile_windows(monitor, hwnds)
-
-        except Exception as exc:
-            logger.error("Tiling pipeline failed: %s", exc)
-            app_state.set_error("Tiling", exc)
+    # --- Tiling Service ------------------------------------------------------
+    tiling_service = TilingService(config_store)
 
     # --- Hotkey Registration -------------------------------------------------
     def on_tile_hotkey() -> None:
         logger.debug("Tiling hotkey pressed.")
         try:
-            tiling_config = config_store.get("tiling", {})
-            monitor_index = tiling_config.get("hotkey_monitor_index", 0)
-
-            target_monitor = next(
-                (m for m in list_monitors() if m.index == monitor_index), None
-            )
-
-            if target_monitor:
-                tile_windows_pipeline(target_monitor)
-            else:
-                logger.warning(
-                    f"No monitor found with index {monitor_index} for tiling."
-                )
+            tiling_service.tile_windows_for_active_platforms()
         except Exception as exc:
             logger.error(f"Error during hotkey-triggered tiling: {exc}")
             app_state.set_error("Tiling Hotkey", exc)
@@ -165,11 +110,12 @@ def main() -> None:
         logger.info("Shutting down.")
         app.quit()
 
-    tray = TrayController(  # noqa: F841
+    tray = TrayController(
         app_state,
+        config_store,
         quit_callback=quit_app,
         debug_command_callback=debug_command,
-        tile_windows_callback=tile_windows_pipeline,
+        tile_windows_callback=tiling_service.tile_windows_for_active_platforms,
     )
 
     # Reflect initial state on tray (listener fires on future changes only)

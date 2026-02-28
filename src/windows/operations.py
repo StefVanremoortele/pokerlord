@@ -38,11 +38,17 @@ def _is_tiled(hwnds: list[int]) -> bool:
             tiled_rect = _tiled_placements[hwnd]
             if all(abs(c - t) <= tolerance for c, t in zip(current_rect, tiled_rect)):
                 tiled_count += 1
+            else:
+                logger.debug(
+                    f"HWND {hwnd} mismatch: Current={current_rect}, Tiled={tiled_rect}"
+                )
 
     return tiled_count > len(hwnds) / 2
 
 
-def tile_windows(monitor: MonitorInfo, hwnds: list[int]) -> None:
+def tile_windows(
+    monitors: list[MonitorInfo], hwnds: list[int], mode: str = "grid"
+) -> None:
     """Toggles window positions between a grid layout and their original spots."""
 
     if _is_tiled(hwnds):
@@ -61,58 +67,94 @@ def tile_windows(monitor: MonitorInfo, hwnds: list[int]) -> None:
     if count == 0:
         return
 
-    logger.debug(f"Tiling {count} windows on {monitor.device_name}.")
-
     _original_placements.clear()
     for hwnd in hwnds:
         rect = _get_window_rect(hwnd)
         if rect:
             _original_placements[hwnd] = rect
 
-    cols = int(math.ceil(math.sqrt(count)))
-    left, top, right, bottom = monitor.work_rect
-    monitor_h = bottom - top
-    cell_w = (right - left) // cols
+    if len(monitors) > 1:
+        min_left = min(m.work_rect[0] for m in monitors)
+        min_top = min(m.work_rect[1] for m in monitors)
+        max_right = max(m.work_rect[2] for m in monitors)
+        max_bottom = max(m.work_rect[3] for m in monitors)
+        combined_rect = (min_left, min_top, max_right, max_bottom)
+    else:
+        combined_rect = monitors[0].work_rect
 
-    row_heights = [0] * (count // cols + 1)
+    left, top, right, bottom = combined_rect
+    monitor_w = right - left
+    monitor_h = bottom - top
     unscaled_placements = {}
 
-    for i, hwnd in enumerate(hwnds):
-        if hwnd not in _original_placements:
-            continue
-        row = i // cols
-        original_w, original_h = _original_placements[hwnd][2:]
-        aspect = original_w / original_h if original_h > 0 else 1.0
-        new_w = cell_w
-        new_h = int(new_w / aspect)
-        row_heights[row] = max(row_heights[row], new_h)
-        current_row_top = top + sum(row_heights[:row])
-        unscaled_placements[hwnd] = (
-            left + (i % cols) * cell_w,
-            current_row_top,
-            new_w,
-            new_h,
-        )
+    if mode == "vertical":
+        cell_h = monitor_h // count
+        for i, hwnd in enumerate(hwnds):
+            x = left
+            y = top + i * cell_h
+            w = monitor_w
+            h = cell_h
+            unscaled_placements[hwnd] = (x, y, w, h)
 
-    total_h = sum(row_heights)
-    scale = monitor_h / total_h if total_h > monitor_h else 1.0
+    elif mode == "horizontal":
+        cell_w = monitor_w // count
+        for i, hwnd in enumerate(hwnds):
+            x = left + i * cell_w
+            y = top
+            w = cell_w
+            h = monitor_h
+            unscaled_placements[hwnd] = (x, y, w, h)
 
-    _tiled_placements.clear()
-    u_flags = win32con.SWP_NOZORDER | win32con.SWP_NOACTIVATE
-    for hwnd, (x, y, w, h) in unscaled_placements.items():
-        scaled_x = int((x - left) * scale + left)
-        scaled_y = int((y - top) * scale + top)
-        scaled_w = int(w * scale)
-        scaled_h = int(h * scale)
+    else:  # grid
+        # Determine grid dimensions, preferring more rows for small counts
+        if count <= 3:
+            cols = count
+        else:
+            cols = int(math.ceil(math.sqrt(count)))
 
-        _tiled_placements[hwnd] = (scaled_x, scaled_y, scaled_w, scaled_h)
+        if cols == 0:
+            cols = 1
+        rows = int(math.ceil(count / cols))
+        cell_w = monitor_w // cols
 
-        if win32gui.IsWindow(hwnd):
-            if win32gui.IsIconic(hwnd):
-                win32gui.ShowWindow(hwnd, win32con.SW_RESTORE)
-                time.sleep(0.05)
-            win32gui.SetWindowPos(
-                hwnd, win32con.HWND_TOP, scaled_x, scaled_y, scaled_w, scaled_h, u_flags
-            )
+        # Calculate row heights based on aspect ratio
+        row_heights = [0] * rows
+        for i, hwnd in enumerate(hwnds):
+            if hwnd not in _original_placements:
+                continue
+            row = i // cols
+            original_w, original_h = _original_placements[hwnd][2:]
+            aspect = original_w / original_h if original_h > 0 else 1.0
+            new_h = int(cell_w / aspect)
+            row_heights[row] = max(row_heights[row], new_h)
+
+        # Scale to fit monitor height
+        total_h = sum(row_heights)
+        scale = monitor_h / total_h if total_h > 0 else 1.0
+
+        placements = {}
+        current_y = top
+        for r in range(rows):
+            scaled_h = int(row_heights[r] * scale)
+            for c in range(cols):
+                i = r * cols + c
+                if i >= count:
+                    break
+
+                hwnd = hwnds[i]
+                x = left + c * cell_w
+                placements[hwnd] = (x, current_y, cell_w, scaled_h)
+            current_y += scaled_h
+
+        _tiled_placements.clear()
+        u_flags = win32con.SWP_NOZORDER | win32con.SWP_NOACTIVATE
+        for hwnd, (x, y, w, h) in placements.items():
+            _tiled_placements[hwnd] = (x, y, w, h)
+
+            if win32gui.IsWindow(hwnd):
+                if win32gui.IsIconic(hwnd):
+                    win32gui.ShowWindow(hwnd, win32con.SW_RESTORE)
+                    time.sleep(0.05)
+                win32gui.SetWindowPos(hwnd, win32con.HWND_TOP, x, y, w, h, u_flags)
 
     logger.info("Tiling complete. Press hotkey again to revert.")

@@ -54,6 +54,8 @@ Outputs:
 
 ### 4.1 Window Manager
 Responsibilities:
+- Maintain a stateful list of known application windows.
+- Track the currently active window.
 - Resolve targets (which window(s) should receive the action).
 - Decide whether to:
   - dispatch keystrokes to a resolved window (cross-process), or
@@ -67,8 +69,15 @@ Responsibilities:
 
 ### 4.3 Window Operations
 Responsibilities:
-- Perform local window management commands (focus, bring-to-front, move/resize layout, etc.).
+- Perform local window management commands (focus, bring-to-front, move/resize layout, sorting, etc.).
 - Return operation outcome.
+
+### 4.4 Tiling Service
+Responsibilities:
+- Encapsulate the logic for tiling windows.
+- Read tiling configuration from the Configuration Store.
+- Identify target monitors for tiling.
+- Coordinate with Window Operations to execute tiling.
 
 Outputs (for 4.x):
 - ExecutionResult { success|failure|rejected, reason?, target_info?, timing? }
