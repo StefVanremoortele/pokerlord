@@ -1,12 +1,15 @@
 """Local window operations."""
 
+import ctypes
 import logging
 import math
 import time
 from typing import Callable
 
+import win32api
 import win32con
 import win32gui
+import win32process
 
 from src.windows.manager import MonitorInfo, Window, WindowManager, list_windows
 
@@ -231,12 +234,32 @@ def sort_windows(
 def _activate_window(hwnd: int) -> bool:
     """Bring *hwnd* to the foreground and center the mouse on it.
 
-    Restores the window first if it is minimized.  Returns True on success.
+    Restores the window first if it is minimized.
+
+    Windows restricts SetForegroundWindow to the current foreground process.
+    We work around this by temporarily attaching our thread's input queue to
+    the shell (Explorer) thread, which is always considered foreground, before
+    making the call.  Returns True on success.
     """
     try:
         if win32gui.IsIconic(hwnd):
             win32gui.ShowWindow(hwnd, win32con.SW_RESTORE)
-        win32gui.SetForegroundWindow(hwnd)
+
+        # --- foreground-lock workaround --------------------------------------
+        shell_hwnd = win32gui.FindWindow("Shell_TrayWnd", None)
+        cur_tid = win32api.GetCurrentThreadId()
+        shell_tid = (
+            win32process.GetWindowThreadProcessId(shell_hwnd)[0] if shell_hwnd else None
+        )
+        if shell_tid and shell_tid != cur_tid:
+            ctypes.windll.user32.AttachThreadInput(shell_tid, cur_tid, True)
+        try:
+            win32gui.SetForegroundWindow(hwnd)
+        finally:
+            if shell_tid and shell_tid != cur_tid:
+                ctypes.windll.user32.AttachThreadInput(shell_tid, cur_tid, False)
+        # ---------------------------------------------------------------------
+
         left, top, right, bottom = win32gui.GetWindowRect(hwnd)
         cx = (left + right) // 2
         cy = (top + bottom) // 2
@@ -247,19 +270,19 @@ def _activate_window(hwnd: int) -> bool:
         return False
 
 
-def cycle_next(manager: WindowManager) -> bool:
+def cycle_next(manager: WindowManager) -> int | None:
     """Bring the next tracked window to the foreground.
 
     Cycles forward through the manager's current window list.  If no window
     is currently active, activates the first one.  The caller is responsible
     for calling manager.update_windows() with a fresh list before this.
 
-    Returns True if a window was successfully activated.
+    Returns the hwnd of the activated window, or None on failure.
     """
     windows = manager.get_all_windows()
     if not windows:
         logger.warning("cycle_next: no tracked windows.")
-        return False
+        return None
 
     active = manager.get_active_window()
     if active is None:
@@ -268,26 +291,26 @@ def cycle_next(manager: WindowManager) -> bool:
         idx = next((i for i, w in enumerate(windows) if w.hwnd == active.hwnd), -1)
         target = windows[(idx + 1) % len(windows)]
 
-    ok = _activate_window(target.hwnd)
-    if ok:
+    if _activate_window(target.hwnd):
         manager._update_active_window()
         logger.info("cycle_next: activated '%s' (hwnd=%d).", target.title, target.hwnd)
-    return ok
+        return target.hwnd
+    return None
 
 
-def cycle_prev(manager: WindowManager) -> bool:
+def cycle_prev(manager: WindowManager) -> int | None:
     """Bring the previous tracked window to the foreground.
 
     Cycles backward through the manager's current window list.  If no window
     is currently active, activates the last one.  The caller is responsible
     for calling manager.update_windows() with a fresh list before this.
 
-    Returns True if a window was successfully activated.
+    Returns the hwnd of the activated window, or None on failure.
     """
     windows = manager.get_all_windows()
     if not windows:
         logger.warning("cycle_prev: no tracked windows.")
-        return False
+        return None
 
     active = manager.get_active_window()
     if active is None:
@@ -296,8 +319,8 @@ def cycle_prev(manager: WindowManager) -> bool:
         idx = next((i for i, w in enumerate(windows) if w.hwnd == active.hwnd), 0)
         target = windows[(idx - 1) % len(windows)]
 
-    ok = _activate_window(target.hwnd)
-    if ok:
+    if _activate_window(target.hwnd):
         manager._update_active_window()
         logger.info("cycle_prev: activated '%s' (hwnd=%d).", target.title, target.hwnd)
-    return ok
+        return target.hwnd
+    return None
