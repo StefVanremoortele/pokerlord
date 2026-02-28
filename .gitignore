@@ -2,3 +2,5 @@
 .specify/
 .claude/
 .codex/
+__pycache__/
+model/
