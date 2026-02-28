@@ -3,6 +3,8 @@
 import logging
 from typing import Literal
 
+from src.windows.manager import WindowManager
+
 logger = logging.getLogger(__name__)
 
 AppStatus = Literal["idle", "error"]
@@ -12,6 +14,7 @@ class AppState:
     def __init__(self) -> None:
         self.status: AppStatus = "idle"
         self._listeners: list = []
+        self.window_manager: WindowManager = WindowManager()
 
     def set_idle(self) -> None:
         """Transition to idle state."""

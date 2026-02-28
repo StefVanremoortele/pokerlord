@@ -40,41 +40,66 @@ class WindowManager:
         self._windows: dict[int, Window] = {}
         self._active_hwnd: int | None = None
 
-    def update_windows(self, windows: list[WindowInfo]) -> None:
-        """Update the list of tracked windows."""
-        self._windows = {w.hwnd: Window(hwnd=w.hwnd, title=w.title) for w in windows}
+    def update_windows(self, windows: list[Window]) -> None:
+        """Replace the tracked window list and refresh the active-window state."""
+        self._windows = {w.hwnd: w for w in windows}
         self._update_active_window()
 
     def get_active_window(self) -> Window | None:
-        """Return the active window."""
-        if self._active_hwnd:
+        """Return the currently active tracked window, or None."""
+        if self._active_hwnd is not None:
             return self._windows.get(self._active_hwnd)
         return None
 
     def get_all_windows(self) -> list[Window]:
-        """Return all tracked windows."""
+        """Return all tracked windows in insertion order."""
         return list(self._windows.values())
 
+    def set_windows_order(self, ordered: list[Window]) -> None:
+        """Rebuild the internal window dict in the given order.
+
+        Subsequent calls to get_all_windows() will reflect this order.
+        """
+        self._windows = {w.hwnd: w for w in ordered}
+
     def _update_active_window(self) -> None:
-        """Update which window is considered active."""
+        """Sync is_active flags with the current OS foreground window."""
         try:
             active_hwnd = win32gui.GetForegroundWindow()
             if active_hwnd in self._windows:
                 if self._active_hwnd != active_hwnd:
                     self._active_hwnd = active_hwnd
                     logger.debug(
-                        f"Active window changed to: {self._windows[active_hwnd].title}"
+                        "Active window changed to: %s (hwnd=%d)",
+                        self._windows[active_hwnd].title,
+                        active_hwnd,
                     )
-                # Update all windows' active state
+                # Set is_active=True on the foreground window, False on all others.
                 for hwnd, window in self._windows.items():
                     self._windows[hwnd] = Window(
                         hwnd=window.hwnd,
                         title=window.title,
                         is_active=(hwnd == active_hwnd),
-                        last_focused=window.last_focused,  # Keep old value for now
+                        last_focused=window.last_focused,
                     )
+            else:
+                # Foreground window is not a tracked window — clear active state.
+                if self._active_hwnd is not None:
+                    logger.debug(
+                        "Foreground window (hwnd=%d) is not tracked; clearing active state.",
+                        active_hwnd,
+                    )
+                self._active_hwnd = None
+                for hwnd, window in self._windows.items():
+                    if window.is_active:
+                        self._windows[hwnd] = Window(
+                            hwnd=window.hwnd,
+                            title=window.title,
+                            is_active=False,
+                            last_focused=window.last_focused,
+                        )
         except Exception as e:
-            logger.error(f"Could not get active window: {e}")
+            logger.error("Could not get active window: %s", e)
             self._active_hwnd = None
 
 
@@ -105,7 +130,7 @@ def list_monitors() -> list[MonitorInfo]:
     return monitors
 
 
-def list_windows(title_substring: str | None = None) -> list[WindowInfo]:
+def list_windows(title_substring: str | None = None) -> list[Window]:
     """Enumerate all visible, non-minimized windows with titles.
 
     Args:
@@ -114,9 +139,9 @@ def list_windows(title_substring: str | None = None) -> list[WindowInfo]:
             (case-insensitive) substring. Defaults to None.
 
     Returns:
-        list[WindowInfo]: List of selectable windows.
+        list[Window]: List of selectable windows.
     """
-    windows = []
+    windows: list[Window] = []
 
     def _window_enum_callback(hwnd: int, extra: Any) -> None:
         if not win32gui.IsWindowVisible(hwnd):
@@ -133,15 +158,14 @@ def list_windows(title_substring: str | None = None) -> list[WindowInfo]:
             return
 
         # Filter out some common system windows that are technically visible but not useful
-        style = win32gui.GetWindowLong(hwnd, win32con.GWL_STYLE)
         ex_style = win32gui.GetWindowLong(hwnd, win32con.GWL_EXSTYLE)
 
         # Skip tool windows
         if ex_style & win32con.WS_EX_TOOLWINDOW:
             return
 
-        windows.append(WindowInfo(hwnd=hwnd, title=title))
+        windows.append(Window(hwnd=hwnd, title=title))
 
     win32gui.EnumWindows(_window_enum_callback, None)
-    logger.debug(f"Discovered {len(windows)} selectable windows.")
+    logger.debug("Discovered %d selectable windows.", len(windows))
     return windows

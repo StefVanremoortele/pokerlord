@@ -24,7 +24,7 @@ from src.gui.tray import TrayController
 # from src.gui.widgets.window_picker import WindowPicker # No longer needed
 from src.services.tiling import TilingService
 from src.windows.manager import list_windows, list_monitors, MonitorInfo
-from src.windows.operations import tile_windows
+from src.windows.operations import cycle_next, cycle_prev, tile_windows
 
 
 logging.basicConfig(
@@ -75,7 +75,7 @@ def main() -> None:
         app_state.set_error("CommandController", exc)
 
     # --- Tiling Service ------------------------------------------------------
-    tiling_service = TilingService(config_store)
+    tiling_service = TilingService(config_store, app_state.window_manager)
 
     # --- Hotkey Registration -------------------------------------------------
     def on_tile_hotkey() -> None:
@@ -86,14 +86,44 @@ def main() -> None:
             logger.error(f"Error during hotkey-triggered tiling: {exc}")
             app_state.set_error("Tiling Hotkey", exc)
 
+    def on_cycle_next() -> None:
+        logger.debug("Cycle-next hotkey pressed.")
+        try:
+            windows = tiling_service.list_active_platform_windows()
+            app_state.window_manager.update_windows(windows)
+            cycle_next(app_state.window_manager)
+        except Exception as exc:
+            logger.error("Error during cycle-next: %s", exc)
+
+    def on_cycle_prev() -> None:
+        logger.debug("Cycle-prev hotkey pressed.")
+        try:
+            windows = tiling_service.list_active_platform_windows()
+            app_state.window_manager.update_windows(windows)
+            cycle_prev(app_state.window_manager)
+        except Exception as exc:
+            logger.error("Error during cycle-prev: %s", exc)
+
     try:
         global_binds = key_bind_store.get("global", {})
+
         tile_hotkey = global_binds.get("tile_windows")
         if tile_hotkey:
             keyboard.add_hotkey(tile_hotkey, on_tile_hotkey)
-            logger.info(f"Registered tiling hotkey: {tile_hotkey}")
+            logger.info("Registered tiling hotkey: %s", tile_hotkey)
+
+        cycle_next_key = global_binds.get("cycle_next")
+        if cycle_next_key:
+            keyboard.add_hotkey(cycle_next_key, on_cycle_next)
+            logger.info("Registered cycle-next hotkey: %s", cycle_next_key)
+
+        cycle_prev_key = global_binds.get("cycle_prev")
+        if cycle_prev_key:
+            keyboard.add_hotkey(cycle_prev_key, on_cycle_prev)
+            logger.info("Registered cycle-prev hotkey: %s", cycle_prev_key)
+
     except Exception as exc:
-        logger.error(f"Failed to register hotkeys: {exc}")
+        logger.error("Failed to register hotkeys: %s", exc)
         app_state.set_error("Hotkey Registration", exc)
 
     # --- Debug callback for tray ---------------------------------------------
@@ -113,9 +143,9 @@ def main() -> None:
     tray = TrayController(
         app_state,
         config_store,
+        tiling_service=tiling_service,
         quit_callback=quit_app,
         debug_command_callback=debug_command,
-        tile_windows_callback=tiling_service.tile_windows_for_active_platforms,
     )
 
     # Reflect initial state on tray (listener fires on future changes only)

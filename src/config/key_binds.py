@@ -39,6 +39,11 @@ logger = logging.getLogger(__name__)
 # strings representing a key or key combination.
 
 DEFAULTS: dict = {
+    "global": {
+        "tile_windows": "ctrl+shift+t",
+        "cycle_next": "F5",
+        "cycle_prev": "F6",
+    },
     "pokerstars": {
         "fold": "f",
         "check_call": "c",
