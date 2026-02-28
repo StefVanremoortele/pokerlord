@@ -1,8 +1,12 @@
 """Application entry point."""
 
 import logging
+import os
 import signal
 import sys
+
+# Ensure repo root is on the path when running as `python src/main.py`
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from PyQt6.QtWidgets import QApplication
 
