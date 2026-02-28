@@ -4,7 +4,7 @@ import logging
 import os
 
 from PyQt6.QtGui import QIcon
-from PyQt6.QtWidgets import QApplication, QMenu, QSystemTrayIcon
+from PyQt6.QtWidgets import QApplication, QInputDialog, QMenu, QSystemTrayIcon
 
 logger = logging.getLogger(__name__)
 
@@ -23,7 +23,7 @@ TOOLTIPS = {
 
 
 class TrayController:
-    def __init__(self, app_state, quit_callback) -> None:
+    def __init__(self, app_state, quit_callback, debug_command_callback=None) -> None:
         """
         Parameters
         ----------
@@ -31,8 +31,13 @@ class TrayController:
             Instance of AppState; TrayController registers itself as a listener.
         quit_callback:
             Zero-argument callable invoked when the user selects Quit.
+        debug_command_callback:
+            Optional one-argument callable invoked with user-entered text
+            when the "Debug Command..." menu item is activated.  If ``None``
+            the menu item is omitted.
         """
         self._quit_callback = quit_callback
+        self._debug_command_callback = debug_command_callback
 
         icon = self._load_icon()
         self._tray = QSystemTrayIcon(icon)
@@ -75,10 +80,23 @@ class TrayController:
 
         menu.addSeparator()
 
+        if self._debug_command_callback is not None:
+            debug_action = menu.addAction("Debug Command\u2026")
+            debug_action.triggered.connect(self._on_debug_command)
+            menu.addSeparator()
+
         quit_action = menu.addAction("Quit")
         quit_action.triggered.connect(self._on_quit)
 
         return status_action, menu
+
+    def _on_debug_command(self) -> None:
+        text, accepted = QInputDialog.getText(
+            None, "Debug Command", "Enter command text:"
+        )
+        if accepted and text:
+            logger.debug("Debug trigger fired with text=%r", text)
+            self._debug_command_callback(text)
 
     def _on_quit(self) -> None:
         logger.info("Quit requested from tray.")
