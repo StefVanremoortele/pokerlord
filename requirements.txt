@@ -1,0 +1,8 @@
+PyQt6>=6.5.0
+sounddevice>=0.4.6
+vosk>=0.3.45
+pywin32>=311
+#win32api; platform_system=="Windows"
+#win32con; platform_system=="Windows"
+#win32gui; platform_system=="Windows"
+#win32process; platform_system=="Windows"
