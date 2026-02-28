@@ -1,0 +1,66 @@
+{
+    "pokerstars": {
+        "fold": "f",
+        "check_call": "c",
+        "raise_bet": "r",
+        "bet_sizing": {
+            "2x": "1",
+            "3x": "2",
+            "pot": "3",
+            "half_pot": "4",
+            "all_in_sizing": "5"
+        },
+        "all_in": "a",
+        "sit_out": "s",
+        "return_from_sit_out": "s",
+        "auto_fold": "F1"
+    },
+    "ggpoker": {
+        "fold": "f",
+        "check_call": "q",
+        "raise_bet": "r",
+        "bet_sizing": {
+            "2x": "1",
+            "3x": "2",
+            "pot": "3",
+            "half_pot": "4",
+            "all_in_sizing": "5"
+        },
+        "all_in": "a",
+        "sit_out": "F5",
+        "return_from_sit_out": "F5",
+        "auto_fold": "F6"
+    },
+    "unibet": {
+        "fold": "f",
+        "check_call": "c",
+        "raise_bet": "r",
+        "bet_sizing": {
+            "2x": "1",
+            "3x": "2",
+            "pot": "3",
+            "half_pot": "4",
+            "all_in_sizing": "5"
+        },
+        "all_in": "a",
+        "sit_out": "F7",
+        "return_from_sit_out": "F7",
+        "auto_fold": "F8"
+    },
+    "coinpoker": {
+        "fold": "f",
+        "check_call": "c",
+        "raise_bet": "r",
+        "bet_sizing": {
+            "2x": "1",
+            "3x": "2",
+            "pot": "3",
+            "half_pot": "4",
+            "all_in_sizing": "5"
+        },
+        "all_in": "a",
+        "sit_out": "F9",
+        "return_from_sit_out": "F9",
+        "auto_fold": "F10"
+    }
+}
