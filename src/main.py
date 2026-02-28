@@ -8,9 +8,11 @@ import sys
 # Ensure repo root is on the path when running as `python src/main.py`
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+from PyQt6.QtCore import QTimer
 from PyQt6.QtWidgets import QApplication
 
 from src.app_state import AppState
+from src.config.key_binds import KeyBindStore
 from src.config.store import ConfigStore
 from src.gui.tray import TrayController
 
@@ -36,6 +38,13 @@ def main() -> None:
     except Exception as exc:
         app_state.set_error("ConfigStore", exc)
 
+    # --- KeyBindStore --------------------------------------------------------
+    key_bind_store = KeyBindStore()  # noqa: F841
+    try:
+        key_bind_store.load()
+    except Exception as exc:
+        app_state.set_error("KeyBindStore", exc)
+
     # --- Tray ----------------------------------------------------------------
     def quit_app() -> None:
         logger.info("Shutting down.")
@@ -49,6 +58,13 @@ def main() -> None:
     # --- OS signal handling --------------------------------------------------
     signal.signal(signal.SIGINT, lambda s, f: quit_app())
     signal.signal(signal.SIGTERM, lambda s, f: quit_app())
+
+    # Periodically yield to Python so it can deliver pending signals.
+    # Without this, app.exec() never returns control to the interpreter
+    # and Ctrl+C from the terminal is silently ignored.
+    signal_timer = QTimer()  # noqa: F841
+    signal_timer.start(500)
+    signal_timer.timeout.connect(lambda: None)
 
     sys.exit(app.exec())
 
