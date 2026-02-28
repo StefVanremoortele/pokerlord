@@ -6,7 +6,12 @@ import os
 
 logger = logging.getLogger(__name__)
 
-DEFAULT_CONFIG: dict = {}
+DEFAULT_CONFIG: dict = {
+    "active_window_border": {
+        "color": "#000080",  # navy blue — any CSS color string is accepted
+        "thickness": 4,  # px
+    },
+}
 
 DATA_DIR = os.path.join(
     os.path.dirname(os.path.dirname(os.path.dirname(__file__))), "data"

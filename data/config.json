@@ -1,4 +1,8 @@
 {
+  "active_window_border": {
+    "color": "#000080",
+    "thickness": 8
+  },
   "active_platforms": [
     "pokerstars",
     "ggpoker",

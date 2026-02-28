@@ -1,6 +1,8 @@
 {
     "global": {
-        "tile_windows": "ctrl+shift+t"
+        "tile_windows": "ctrl+shift+t",
+        "cycle_next": "F5",
+        "cycle_prev": "F6"
     },
     "pokerstars": {
         "fold": "f",
@@ -19,7 +21,7 @@
         "auto_fold": "F1"
     },
     "ggpoker": {
-        "fold": "f",
+        "fold": "f1",
         "check_call": "q",
         "raise_bet": "r",
         "bet_sizing": {

@@ -10,7 +10,7 @@ import sys
 # Ensure repo root is on the path when running as `python src/main.py`
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from PyQt6.QtCore import QTimer
+from PyQt6.QtCore import QObject, QTimer, pyqtSignal
 from PyQt6.QtWidgets import QApplication
 
 import keyboard
@@ -20,11 +20,12 @@ from src.commands.controller import CommandController
 from src.config.key_binds import KeyBindStore
 from src.config.store import ConfigStore
 from src.gui.tray import TrayController
+from src.gui.widgets.active_window_border import ActiveWindowBorder
 
 # from src.gui.widgets.window_picker import WindowPicker # No longer needed
 from src.services.tiling import TilingService
 from src.windows.manager import list_windows, list_monitors, MonitorInfo
-from src.windows.operations import tile_windows
+from src.windows.operations import cycle_next, cycle_prev, tile_windows
 
 
 logging.basicConfig(
@@ -74,26 +75,79 @@ def main() -> None:
     except Exception as exc:
         app_state.set_error("CommandController", exc)
 
-    # --- Tiling Service ------------------------------------------------------
-    tiling_service = TilingService(config_store)
+    # --- Active window border overlay ----------------------------------------
+    active_border = ActiveWindowBorder(config_store, app_state.window_manager)
 
-    # --- Hotkey Registration -------------------------------------------------
-    def on_tile_hotkey() -> None:
+    # --- Tiling Service ------------------------------------------------------
+    tiling_service = TilingService(config_store, app_state.window_manager)
+
+    # --- Hotkey relay ---------------------------------------------------------
+    # The keyboard library fires callbacks on its own background thread.
+    # Calling Win32 APIs (SetForegroundWindow, AttachThreadInput) or Qt widget
+    # methods from that thread is unsafe.  We use a QObject with pyqtSignals
+    # so that Qt automatically delivers the work to the main thread via the
+    # event loop (queued connection), keeping the hook thread free.
+
+    class _HotkeyRelay(QObject):
+        tile = pyqtSignal()
+        cycle_fwd = pyqtSignal()
+        cycle_bwd = pyqtSignal()
+
+    relay = _HotkeyRelay()
+
+    @relay.tile.connect
+    def _do_tile() -> None:
         logger.debug("Tiling hotkey pressed.")
         try:
             tiling_service.tile_windows_for_active_platforms()
         except Exception as exc:
-            logger.error(f"Error during hotkey-triggered tiling: {exc}")
+            logger.error("Error during tiling: %s", exc)
             app_state.set_error("Tiling Hotkey", exc)
+
+    @relay.cycle_fwd.connect
+    def _do_cycle_next() -> None:
+        logger.debug("Cycle-next hotkey pressed.")
+        try:
+            windows = tiling_service.list_active_platform_windows()
+            app_state.window_manager.update_windows(windows)
+            hwnd = cycle_next(app_state.window_manager)
+            if hwnd is not None:
+                active_border.set_target(hwnd)
+        except Exception as exc:
+            logger.error("Error during cycle-next: %s", exc)
+
+    @relay.cycle_bwd.connect
+    def _do_cycle_prev() -> None:
+        logger.debug("Cycle-prev hotkey pressed.")
+        try:
+            windows = tiling_service.list_active_platform_windows()
+            app_state.window_manager.update_windows(windows)
+            hwnd = cycle_prev(app_state.window_manager)
+            if hwnd is not None:
+                active_border.set_target(hwnd)
+        except Exception as exc:
+            logger.error("Error during cycle-prev: %s", exc)
 
     try:
         global_binds = key_bind_store.get("global", {})
+
         tile_hotkey = global_binds.get("tile_windows")
         if tile_hotkey:
-            keyboard.add_hotkey(tile_hotkey, on_tile_hotkey)
-            logger.info(f"Registered tiling hotkey: {tile_hotkey}")
+            keyboard.add_hotkey(tile_hotkey, relay.tile.emit)
+            logger.info("Registered tiling hotkey: %s", tile_hotkey)
+
+        cycle_next_key = global_binds.get("cycle_next")
+        if cycle_next_key:
+            keyboard.add_hotkey(cycle_next_key, relay.cycle_fwd.emit)
+            logger.info("Registered cycle-next hotkey: %s", cycle_next_key)
+
+        cycle_prev_key = global_binds.get("cycle_prev")
+        if cycle_prev_key:
+            keyboard.add_hotkey(cycle_prev_key, relay.cycle_bwd.emit)
+            logger.info("Registered cycle-prev hotkey: %s", cycle_prev_key)
+
     except Exception as exc:
-        logger.error(f"Failed to register hotkeys: {exc}")
+        logger.error("Failed to register hotkeys: %s", exc)
         app_state.set_error("Hotkey Registration", exc)
 
     # --- Debug callback for tray ---------------------------------------------
@@ -113,9 +167,9 @@ def main() -> None:
     tray = TrayController(
         app_state,
         config_store,
+        tiling_service=tiling_service,
         quit_callback=quit_app,
         debug_command_callback=debug_command,
-        tile_windows_callback=tiling_service.tile_windows_for_active_platforms,
     )
 
     # Reflect initial state on tray (listener fires on future changes only)
