@@ -22,6 +22,3 @@
 - Map a normalized CommandIntent to:
   - keystrokes intended for that platform’s client
   - or a window operation (e.g., switch table, focus next)
-
-4) Overrides & variants
-- Allow per-user overrides without editing the base platform profile (layered config concept).

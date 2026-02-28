@@ -63,6 +63,7 @@ For each task:
 - Do NOT add tests or test frameworks.
 - Do NOT include “write tests” as a task.
 - If the spec is unclear in a way that blocks planning, ask targeted questions first.
+- DO NOT implement things that are out of boundary for this specification
 
 ---
 

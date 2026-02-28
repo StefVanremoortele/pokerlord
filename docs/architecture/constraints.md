@@ -14,7 +14,7 @@
 - Recognize voice -> decode text -> command controller -> map to keystrokes -> window manager routes:
   - dispatch keystrokes to a target window (often other processes)
   - or execute a local window-management command
-- Must support platform-specific keystroke mappings via configuration profiles for:
+- Must support platform-specific keystroke mappings via configuration profiles for concurrently running:
   - ggpoker, pokerstars, coinerpoker, unibet
 - Must include a configuration builder UI to create/edit mappings per platform.
 - Must operate from task tray (start/stop voice, status, quick actions, open config).
