@@ -18,6 +18,12 @@ DEFAULT_CONFIG: dict = {
         "keyword_map": {
             "fold": "fold",
         },
+        "overlay": {
+            "enabled": False,
+            "duration_seconds": 3,
+            "position": "top-center",
+            "text_size": 14,
+        },
     },
 }
 

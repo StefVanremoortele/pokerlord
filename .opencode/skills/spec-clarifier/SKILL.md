@@ -15,6 +15,7 @@ metadata:
 - Propose crisp rewrite options using MUST/SHOULD/MAY language
 - Detect scope creep, hidden assumptions, and undefined terms
 - Confirm acceptance criteria are objectively verifiable
+- I ask interactive prompt-style questions to refine the current spec
 
 ---
 

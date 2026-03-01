@@ -23,6 +23,7 @@ from src.config.key_binds import KeyBindStore
 from src.config.store import ConfigStore
 from src.gui.tray import TrayController
 from src.gui.widgets.active_window_border import ActiveWindowBorder
+from src.gui.widgets.voice_command_overlay import VoiceCommandOverlay
 
 # from src.gui.widgets.window_picker import WindowPicker # No longer needed
 from src.services.tiling import TilingService
@@ -74,6 +75,68 @@ def _normalize_keyword_map(raw_map: object) -> dict[str, str]:
         raise VoiceConfigurationError(
             "voice.keyword_map must include a mapping for keyword 'fold'."
         )
+
+    return normalized
+
+
+def _normalize_voice_overlay_config(raw_overlay: object) -> dict[str, object]:
+    defaults: dict[str, object] = {
+        "enabled": False,
+        "duration_seconds": 3.0,
+        "position": "top-center",
+        "text_size": 14,
+    }
+    allowed_positions = {
+        "top-left",
+        "top-center",
+        "top-right",
+        "bottom-left",
+        "bottom-center",
+        "bottom-right",
+    }
+
+    if not isinstance(raw_overlay, dict):
+        return defaults
+
+    normalized = dict(defaults)
+
+    raw_enabled = raw_overlay.get("enabled")
+    if isinstance(raw_enabled, bool):
+        normalized["enabled"] = raw_enabled
+
+    raw_duration = raw_overlay.get("duration_seconds", defaults["duration_seconds"])
+    try:
+        duration = float(raw_duration)
+    except (TypeError, ValueError):
+        logger.warning(
+            "voice.overlay.duration_seconds invalid=%r; using default=%s",
+            raw_duration,
+            defaults["duration_seconds"],
+        )
+        duration = float(defaults["duration_seconds"])
+    normalized["duration_seconds"] = max(1.0, min(10.0, duration))
+
+    raw_position = raw_overlay.get("position", defaults["position"])
+    if isinstance(raw_position, str) and raw_position in allowed_positions:
+        normalized["position"] = raw_position
+    else:
+        logger.warning(
+            "voice.overlay.position invalid=%r; using default=%r",
+            raw_position,
+            defaults["position"],
+        )
+
+    raw_text_size = raw_overlay.get("text_size", defaults["text_size"])
+    try:
+        text_size = int(raw_text_size)
+    except (TypeError, ValueError):
+        logger.warning(
+            "voice.overlay.text_size invalid=%r; using default=%s",
+            raw_text_size,
+            defaults["text_size"],
+        )
+        text_size = int(defaults["text_size"])
+    normalized["text_size"] = max(10, min(32, text_size))
 
     return normalized
 
@@ -132,6 +195,27 @@ def main() -> None:
             window_manager=app_state.window_manager,
             active_border=active_border,
         )
+
+    voice_overlay_cfg = _normalize_voice_overlay_config(
+        config_store.get("voice", {}).get("overlay", {})
+        if isinstance(config_store.get("voice", {}), dict)
+        else {}
+    )
+    voice_overlay: VoiceCommandOverlay | None = None
+    if bool(voice_overlay_cfg.get("enabled", False)):
+        voice_overlay = VoiceCommandOverlay(
+            duration_seconds=float(voice_overlay_cfg["duration_seconds"]),
+            position=str(voice_overlay_cfg["position"]),
+            text_size=int(voice_overlay_cfg["text_size"]),
+        )
+        logger.info(
+            "voice_overlay status=enabled duration_seconds=%.2f position=%s text_size=%s",
+            float(voice_overlay_cfg["duration_seconds"]),
+            str(voice_overlay_cfg["position"]),
+            int(voice_overlay_cfg["text_size"]),
+        )
+    else:
+        logger.info("voice_overlay status=disabled")
 
     def _dispatch_intent(intent, source: str, mapped_command_id: str | None = None):
         windows = tiling_service.list_active_platform_windows()
@@ -228,12 +312,36 @@ def main() -> None:
         nonlocal last_voice_signature, last_voice_signature_ts
 
         logger.info("voice_recognized text=%r", text)
+        logger.info("voice_recognition_final_received ts=%.6f", recognized_ts)
+
+        normalized_text = CommandController.normalize_text(text)
+        command_id = voice_keyword_map.get(normalized_text)
+        match_state = "matched" if command_id is not None else "unmatched"
+
+        logger.info(
+            "voice_overlay_event should_show=%s state=%s text=%r",
+            voice_overlay is not None,
+            match_state,
+            text,
+        )
+
+        if voice_overlay is not None:
+            try:
+                logger.info("voice_overlay_show requested")
+                voice_overlay.show_recognition(
+                    phrase_text=text,
+                    state=match_state,
+                    recognized_ts=recognized_ts,
+                )
+            except Exception as exc:
+                logger.warning("voice_overlay update_failed error=%s", exc)
+        else:
+            logger.info("voice_overlay_suppressed reason=disabled")
+
         if not voice_dispatch_enabled:
             logger.info("voice_match result=skipped reason=voice_disabled")
             return
 
-        normalized_text = CommandController.normalize_text(text)
-        command_id = voice_keyword_map.get(normalized_text)
         if command_id is None:
             logger.info("voice_match result=no-match text=%r", normalized_text)
             return
