@@ -3,6 +3,13 @@
     "color": "#000080",
     "thickness": 8
   },
+  "voice": {
+    "enabled": true,
+    "model_path": "model",
+    "keyword_map": {
+      "fold": "fold"
+    }
+  },
   "active_platforms": [
     "pokerstars",
     "ggpoker",

@@ -17,6 +17,7 @@ Initial vocabulary (spec 005):
 """
 
 import logging
+import re
 import time
 
 from dataclasses import dataclass
@@ -91,7 +92,7 @@ class CommandController:
 
         Returns a ``CommandIntent`` on match, ``None`` on rejection.
         """
-        normalized = text.strip().lower()
+        normalized = self.normalize_text(text)
 
         entry = self._vocabulary.get(normalized)
 
@@ -115,6 +116,14 @@ class CommandController:
 
         return intent
 
+    @staticmethod
+    def normalize_text(text: str) -> str:
+        """Normalize command text for deterministic exact matching."""
+        lowered = text.strip().lower()
+        no_punctuation = re.sub(r"[^\w\s]", "", lowered)
+        collapsed = re.sub(r"\s+", " ", no_punctuation)
+        return collapsed.strip()
+
     def get_action_panel_catalog(self) -> list[ActionPanelCommand]:
         """Return Action Panel command metadata in stable insertion order."""
         return list(self._action_panel_catalog.values())
@@ -134,5 +143,26 @@ class CommandController:
             parameters={},
             target_hint=None,
             raw_text=f"action_panel:{command.command_id}",
+            timestamp=time.time(),
+        )
+
+    def intent_from_command_id(
+        self, command_id: str, raw_text: str | None = None
+    ) -> CommandIntent | None:
+        """Build a CommandIntent from a generic command identifier."""
+        action_intent = self.intent_from_action_command(command_id)
+        if action_intent is not None:
+            return action_intent
+
+        normalized = self.normalize_text(command_id)
+        entry = self._vocabulary.get(normalized)
+        if entry is None:
+            return None
+
+        return CommandIntent(
+            intent_name=entry["intent_name"],
+            parameters=dict(entry["parameters"]),
+            target_hint=None,
+            raw_text=raw_text or f"command_id:{command_id}",
             timestamp=time.time(),
         )

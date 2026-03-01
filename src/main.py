@@ -26,6 +26,8 @@ from src.gui.widgets.active_window_border import ActiveWindowBorder
 
 # from src.gui.widgets.window_picker import WindowPicker # No longer needed
 from src.services.tiling import TilingService
+from src.voice.runtime import VoiceRuntime
+from src.voice.speech_decoder import FinalRecognition, resolve_model_path
 from src.windows.dispatcher import dispatch as dispatch_keystroke
 from src.windows.manager import list_windows, list_monitors, MonitorInfo
 from src.windows.operations import cycle_next, cycle_prev, tile_windows
@@ -36,6 +38,44 @@ logging.basicConfig(
     format="%(asctime)s %(levelname)-8s %(name)s — %(message)s",
 )
 logger = logging.getLogger(__name__)
+
+
+class VoiceConfigurationError(RuntimeError):
+    """Raised when enabled voice configuration is missing or invalid."""
+
+
+def _normalize_keyword_map(raw_map: object) -> dict[str, str]:
+    if not isinstance(raw_map, dict) or not raw_map:
+        raise VoiceConfigurationError(
+            "voice.keyword_map must be a non-empty object when voice is enabled."
+        )
+
+    normalized: dict[str, str] = {}
+    for raw_keyword, raw_command_id in raw_map.items():
+        if not isinstance(raw_keyword, str) or not isinstance(raw_command_id, str):
+            raise VoiceConfigurationError(
+                "voice.keyword_map keys and values must be strings."
+            )
+
+        keyword = CommandController.normalize_text(raw_keyword)
+        command_id = raw_command_id.strip()
+        if not keyword or not command_id:
+            raise VoiceConfigurationError(
+                "voice.keyword_map entries must have non-empty keyword and command ID."
+            )
+
+        if keyword in normalized and normalized[keyword] != command_id:
+            raise VoiceConfigurationError(
+                f"voice.keyword_map has conflicting mappings for keyword {keyword!r}."
+            )
+        normalized[keyword] = command_id
+
+    if "fold" not in normalized:
+        raise VoiceConfigurationError(
+            "voice.keyword_map must include a mapping for keyword 'fold'."
+        )
+
+    return normalized
 
 
 def main() -> None:
@@ -93,6 +133,32 @@ def main() -> None:
             active_border=active_border,
         )
 
+    def _dispatch_intent(intent, source: str, mapped_command_id: str | None = None):
+        windows = tiling_service.list_active_platform_windows()
+        app_state.window_manager.update_windows(windows)
+
+        action = plan_command(intent, app_state.window_manager, key_bind_store)
+        if action is None:
+            logger.warning(
+                "Command could not be planned: source=%s intent=%s raw_text=%r mapped_command_id=%s",
+                source,
+                intent.intent_name,
+                intent.raw_text,
+                mapped_command_id,
+            )
+            return None
+
+        result = dispatch_keystroke(action, app_state.window_manager)
+        logger.info(
+            "command_dispatch source=%s intent=%s mapped_command_id=%s status=%s reason=%s",
+            source,
+            intent.intent_name,
+            mapped_command_id,
+            result.status,
+            result.reason,
+        )
+        return result
+
     # --- Hotkey relay ---------------------------------------------------------
     # The keyboard library fires callbacks on its own background thread.
     # Calling Win32 APIs (SetForegroundWindow, AttachThreadInput) or Qt widget
@@ -105,6 +171,8 @@ def main() -> None:
         cycle_fwd = pyqtSignal()
         cycle_bwd = pyqtSignal()
         test_fold = pyqtSignal()
+        voice_final = pyqtSignal(str, float, str)
+        voice_error = pyqtSignal(str)
 
     relay = _HotkeyRelay()
 
@@ -149,6 +217,132 @@ def main() -> None:
         except Exception as exc:
             logger.error("Error during test fold command dispatch: %s", exc)
 
+    voice_runtime: VoiceRuntime | None = None
+    voice_dispatch_enabled = False
+    voice_keyword_map: dict[str, str] = {}
+    last_voice_signature: str | None = None
+    last_voice_signature_ts = 0.0
+
+    @relay.voice_final.connect
+    def _do_voice_final(text: str, recognized_ts: float, signature: str) -> None:
+        nonlocal last_voice_signature, last_voice_signature_ts
+
+        logger.info("voice_recognized text=%r", text)
+        if not voice_dispatch_enabled:
+            logger.info("voice_match result=skipped reason=voice_disabled")
+            return
+
+        normalized_text = CommandController.normalize_text(text)
+        command_id = voice_keyword_map.get(normalized_text)
+        if command_id is None:
+            logger.info("voice_match result=no-match text=%r", normalized_text)
+            return
+
+        logger.info(
+            "voice_match result=match text=%r command_id=%s",
+            normalized_text,
+            command_id,
+        )
+
+        if (
+            signature == last_voice_signature
+            and (recognized_ts - last_voice_signature_ts) <= 1.0
+        ):
+            logger.info(
+                "voice_dispatch command_id=%s outcome=cancelled reason=duplicate_finalized_result",
+                command_id,
+            )
+            return
+
+        last_voice_signature = signature
+        last_voice_signature_ts = recognized_ts
+
+        if command_controller is None:
+            logger.error(
+                "voice_dispatch command_id=%s outcome=failure reason=no_controller",
+                command_id,
+            )
+            return
+
+        intent = command_controller.intent_from_command_id(
+            command_id,
+            raw_text=f"voice:{text}",
+        )
+        if intent is None:
+            logger.error(
+                "voice_dispatch command_id=%s outcome=failure reason=unknown_command_id",
+                command_id,
+            )
+            return
+
+        dispatch_result = _dispatch_intent(
+            intent,
+            source="voice",
+            mapped_command_id=command_id,
+        )
+        if dispatch_result is None:
+            logger.error(
+                "voice_dispatch command_id=%s outcome=failure reason=planning_failed",
+                command_id,
+            )
+            return
+
+        logger.info(
+            "voice_dispatch command_id=%s outcome=%s reason=%s",
+            command_id,
+            dispatch_result.status,
+            dispatch_result.reason,
+        )
+
+    @relay.voice_error.connect
+    def _do_voice_runtime_error(message: str) -> None:
+        nonlocal voice_dispatch_enabled
+        voice_dispatch_enabled = False
+        logger.error("voice_runtime_error message=%s", message)
+        app_state.set_error("VoiceSubsystem", RuntimeError(message))
+
+    def _on_voice_final(result: FinalRecognition) -> None:
+        relay.voice_final.emit(result.text, result.timestamp, result.signature)
+
+    def _on_voice_runtime_error(exc: Exception) -> None:
+        relay.voice_error.emit(str(exc))
+
+    try:
+        voice_section = config_store.get("voice", {})
+        if not isinstance(voice_section, dict):
+            raise VoiceConfigurationError("voice config must be an object.")
+
+        if bool(voice_section.get("enabled", False)):
+            if command_controller is None:
+                raise VoiceConfigurationError(
+                    "Voice recognition requires CommandController initialization."
+                )
+
+            voice_keyword_map = _normalize_keyword_map(voice_section.get("keyword_map"))
+            model_path = resolve_model_path(
+                str(voice_section.get("model_path", "")).strip(),
+                os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+            )
+
+            voice_runtime = VoiceRuntime(
+                model_path=model_path,
+                on_final=_on_voice_final,
+                on_runtime_error=_on_voice_runtime_error,
+            )
+            voice_runtime.start()
+            voice_dispatch_enabled = True
+            logger.info(
+                "voice_subsystem status=enabled model_path=%s keyword_count=%d",
+                model_path,
+                len(voice_keyword_map),
+            )
+        else:
+            logger.info("voice_subsystem status=disabled")
+    except Exception as exc:
+        voice_dispatch_enabled = False
+        logger.error("voice_subsystem status=disabled reason=%s", exc)
+        app_state.set_error("VoiceSubsystem", exc)
+
     try:
         global_binds = key_bind_store.get("global", {})
 
@@ -187,25 +381,13 @@ def main() -> None:
             logger.info("Debug command rejected: %r", text)
             return
 
-        windows = tiling_service.list_active_platform_windows()
-        app_state.window_manager.update_windows(windows)
-
-        action = plan_command(intent, app_state.window_manager, key_bind_store)
-        if action is None:
+        result = _dispatch_intent(intent, source="debug_text")
+        if result is None:
             logger.warning(
                 "Debug command could not be planned: intent=%s raw_text=%r",
                 intent.intent_name,
                 text,
             )
-            return
-
-        result = dispatch_keystroke(action, app_state.window_manager)
-        logger.info(
-            "Debug command dispatched: intent=%s status=%s reason=%s",
-            intent.intent_name,
-            result.status,
-            result.reason,
-        )
 
     def action_command(command_id: str, confirmation_state: str):
         if action_panel_invoker is None:
@@ -222,6 +404,8 @@ def main() -> None:
     # --- Tray ----------------------------------------------------------------
     def quit_app() -> None:
         logger.info("Shutting down.")
+        if voice_runtime is not None:
+            voice_runtime.stop()
         app.quit()
 
     tray = TrayController(
