@@ -278,6 +278,7 @@ def main() -> None:
             hwnd = cycle_next(app_state.window_manager)
             if hwnd is not None:
                 active_border.set_target(hwnd)
+                tiling_service.retile_after_focus_change()
         except Exception as exc:
             logger.error("Error during cycle-next: %s", exc)
 
@@ -290,6 +291,7 @@ def main() -> None:
             hwnd = cycle_prev(app_state.window_manager)
             if hwnd is not None:
                 active_border.set_target(hwnd)
+                tiling_service.retile_after_focus_change()
         except Exception as exc:
             logger.error("Error during cycle-prev: %s", exc)
 

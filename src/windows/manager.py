@@ -2,6 +2,7 @@
 
 import logging
 import sys
+import time
 from dataclasses import dataclass
 from typing import Any
 
@@ -40,10 +41,49 @@ class WindowManager:
     def __init__(self):
         self._windows: dict[int, Window] = {}
         self._active_hwnd: int | None = None
+        self._first_seen_seq: dict[int, int] = {}
+        self._next_seen_seq = 0
+        self._cycle_order_hwnds: list[int] = []
 
     def update_windows(self, windows: list[Window]) -> None:
         """Replace the tracked window list and refresh the active-window state."""
-        self._windows = {w.hwnd: w for w in windows}
+        previous = self._windows
+        rebuilt: dict[int, Window] = {}
+
+        for w in windows:
+            prev = previous.get(w.hwnd)
+            if w.hwnd not in self._first_seen_seq:
+                self._first_seen_seq[w.hwnd] = self._next_seen_seq
+                self._next_seen_seq += 1
+
+            rebuilt[w.hwnd] = Window(
+                hwnd=w.hwnd,
+                title=w.title,
+                platform=w.platform
+                if w.platform is not None
+                else (prev.platform if prev else None),
+                is_active=False,
+                last_focused=(
+                    prev.last_focused if prev is not None else w.last_focused
+                ),
+            )
+
+        self._windows = rebuilt
+
+        existing_cycle = [hwnd for hwnd in self._cycle_order_hwnds if hwnd in rebuilt]
+        for hwnd in rebuilt:
+            if hwnd not in existing_cycle:
+                existing_cycle.append(hwnd)
+        self._cycle_order_hwnds = existing_cycle
+
+        # Prune first-seen entries for windows no longer tracked.
+        tracked_hwnds = set(rebuilt.keys())
+        stale_hwnds = [
+            hwnd for hwnd in self._first_seen_seq if hwnd not in tracked_hwnds
+        ]
+        for hwnd in stale_hwnds:
+            del self._first_seen_seq[hwnd]
+
         self._update_active_window()
 
     def get_active_window(self) -> Window | None:
@@ -55,6 +95,41 @@ class WindowManager:
     def get_all_windows(self) -> list[Window]:
         """Return all tracked windows in insertion order."""
         return list(self._windows.values())
+
+    def get_windows_in_chronological_order(self) -> list[Window]:
+        """Return tracked windows in stable first-seen order."""
+        ordered_hwnds = sorted(
+            self._windows.keys(),
+            key=lambda hwnd: self._first_seen_seq.get(hwnd, sys.maxsize),
+        )
+        return [self._windows[hwnd] for hwnd in ordered_hwnds]
+
+    def set_cycle_order(self, ordered_hwnds: list[int]) -> None:
+        """Set explicit cycle order using the current tiling order."""
+        seen: set[int] = set()
+        normalized: list[int] = []
+
+        for hwnd in ordered_hwnds:
+            if hwnd in self._windows and hwnd not in seen:
+                normalized.append(hwnd)
+                seen.add(hwnd)
+
+        for hwnd in self._windows:
+            if hwnd not in seen:
+                normalized.append(hwnd)
+
+        self._cycle_order_hwnds = normalized
+
+    def get_windows_in_cycle_order(self) -> list[Window]:
+        """Return tracked windows in explicit cycle order."""
+        ordered = [
+            self._windows[hwnd]
+            for hwnd in self._cycle_order_hwnds
+            if hwnd in self._windows
+        ]
+        if ordered:
+            return ordered
+        return self.get_windows_in_chronological_order()
 
     def set_windows_order(self, ordered: list[Window]) -> None:
         """Rebuild the internal window dict in the given order.
@@ -68,6 +143,8 @@ class WindowManager:
         try:
             active_hwnd = win32gui.GetForegroundWindow()
             if active_hwnd in self._windows:
+                now = time.time()
+                active_changed = self._active_hwnd != active_hwnd
                 if self._active_hwnd != active_hwnd:
                     self._active_hwnd = active_hwnd
                     logger.debug(
@@ -77,12 +154,15 @@ class WindowManager:
                     )
                 # Set is_active=True on the foreground window, False on all others.
                 for hwnd, window in self._windows.items():
+                    last_focused = window.last_focused
+                    if hwnd == active_hwnd and (active_changed or last_focused <= 0):
+                        last_focused = now
                     self._windows[hwnd] = Window(
                         hwnd=window.hwnd,
                         title=window.title,
                         platform=window.platform,
                         is_active=(hwnd == active_hwnd),
-                        last_focused=window.last_focused,
+                        last_focused=last_focused,
                     )
             else:
                 # Foreground window is not a tracked window — clear active state.

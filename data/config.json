@@ -1,4 +1,18 @@
 {
+  "tiling": {
+    "mode": "grid",
+    "master_ratio": 0.4,
+    "tile_gap_px": 6,
+    "preserve_aspect_ratio_grid": true,
+    "master_side": "left",
+    "active_monitor_indices": [
+      2
+    ],
+    "default_window_size": [
+      400,
+      300
+    ]
+  },
   "active_window_border": {
     "color": "#000080",
     "thickness": 8
@@ -35,14 +49,5 @@
     "coinpoker": {
       "window_title_substring": "coinpokerstr"
     }
-  },
-  "tiling": {
-    "active_monitor_indices": [
-      2
-    ],
-    "default_window_size": [
-      400,
-      300
-    ]
   }
 }

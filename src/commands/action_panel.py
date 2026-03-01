@@ -153,6 +153,7 @@ class ActionPanelCommandInvoker:
         hwnd = cycle_next(self._window_manager)
         if hwnd is not None:
             self._active_border.set_target(hwnd)
+            self._tiling_service.retile_after_focus_change()
         return hwnd
 
     def _invoke_cycle_prev(self) -> int | None:
@@ -161,6 +162,7 @@ class ActionPanelCommandInvoker:
         hwnd = cycle_prev(self._window_manager)
         if hwnd is not None:
             self._active_border.set_target(hwnd)
+            self._tiling_service.retile_after_focus_change()
         return hwnd
 
     def _failure(

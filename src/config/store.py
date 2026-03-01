@@ -8,6 +8,13 @@ from copy import deepcopy
 logger = logging.getLogger(__name__)
 
 DEFAULT_CONFIG: dict = {
+    "tiling": {
+        "mode": "grid",
+        "master_ratio": 0.6,
+        "master_side": "left",
+        "tile_gap_px": 4,
+        "preserve_aspect_ratio_grid": False,
+    },
     "active_window_border": {
         "color": "#000080",  # navy blue — any CSS color string is accepted
         "thickness": 4,  # px

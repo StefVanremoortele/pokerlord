@@ -96,8 +96,14 @@ class ActiveWindowBorder(QWidget):
         try:
             fg_hwnd = win32gui.GetForegroundWindow()
             tracked = {w.hwnd for w in self._window_manager.get_all_windows()}
-            if fg_hwnd in tracked and fg_hwnd != self._target_hwnd:
-                self._target_hwnd = fg_hwnd
+            if fg_hwnd in tracked:
+                if fg_hwnd != self._target_hwnd:
+                    self._target_hwnd = fg_hwnd
+            else:
+                # Hide indicator whenever focus leaves tracked poker windows.
+                if self.isVisible():
+                    self.hide()
+                return
         except Exception:
             pass
         # ---------------------------------------------------------------------

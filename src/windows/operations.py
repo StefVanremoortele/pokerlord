@@ -17,6 +17,235 @@ logger = logging.getLogger(__name__)
 
 _original_placements: dict[int, tuple[int, int, int, int]] = {}
 _tiled_placements: dict[int, tuple[int, int, int, int]] = {}
+_first_seen_aspect_ratios: dict[int, float] = {}
+
+
+def _apply_window_pos_with_retry(
+    hwnd: int,
+    x: int,
+    y: int,
+    w: int,
+    h: int,
+    bounds: tuple[int, int, int, int] | None = None,
+) -> None:
+    """Apply a placement and retry once if OS/app snapping adjusts it."""
+    u_flags = win32con.SWP_NOZORDER | win32con.SWP_NOACTIVATE
+    win32gui.SetWindowPos(hwnd, win32con.HWND_TOP, x, y, w, h, u_flags)
+
+    current = _get_window_rect(hwnd)
+    if current is None:
+        return
+
+    target = (x, y, w, h)
+    tolerance = 2
+    if all(abs(c - t) <= tolerance for c, t in zip(current, target)):
+        return
+
+    logger.debug(
+        "Placement drift detected hwnd=%s current=%s target=%s; retrying",
+        hwnd,
+        current,
+        target,
+    )
+    time.sleep(0.01)
+    win32gui.SetWindowPos(hwnd, win32con.HWND_TOP, x, y, w, h, u_flags)
+
+    if bounds is None:
+        return
+
+    current = _get_window_rect(hwnd)
+    if current is None:
+        return
+
+    cur_x, cur_y, cur_w, cur_h = current
+    b_left, b_top, b_right, b_bottom = bounds
+    b_w = max(1, b_right - b_left)
+    b_h = max(1, b_bottom - b_top)
+
+    # Keep full window in-bounds when possible. If the window's minimum size
+    # exceeds available bounds, anchor it to top-left so maximum area remains visible.
+    if cur_w >= b_w:
+        target_x = b_left
+    else:
+        target_x = max(b_left, min(cur_x, b_right - cur_w))
+
+    if cur_h >= b_h:
+        target_y = b_top
+    else:
+        target_y = max(b_top, min(cur_y, b_bottom - cur_h))
+
+    if target_x != cur_x or target_y != cur_y:
+        logger.debug(
+            "Clamping overflow hwnd=%s from=(%d,%d,%d,%d) to=(%d,%d,%d,%d) bounds=%s",
+            hwnd,
+            cur_x,
+            cur_y,
+            cur_w,
+            cur_h,
+            target_x,
+            target_y,
+            cur_w,
+            cur_h,
+            bounds,
+        )
+        win32gui.SetWindowPos(
+            hwnd,
+            win32con.HWND_TOP,
+            target_x,
+            target_y,
+            cur_w,
+            cur_h,
+            u_flags,
+        )
+
+
+def _apply_tile_gap(
+    placements: dict[int, tuple[int, int, int, int]],
+    gap_px: int,
+) -> dict[int, tuple[int, int, int, int]]:
+    """Apply vertical spacing while keeping columns edge-to-edge.
+
+    This keeps the left edge anchored and avoids horizontal seams between
+    columns. ``gap_px`` is treated as vertical row spacing.
+    """
+    if gap_px <= 0 or len(placements) <= 1:
+        return placements
+
+    inset_t = gap_px // 2
+    inset_b = gap_px - inset_t
+
+    gapped: dict[int, tuple[int, int, int, int]] = {}
+    for hwnd, (x, y, w, h) in placements.items():
+        new_x = x
+        new_y = y + inset_t
+        new_w = max(1, w)
+        new_h = max(1, h - (inset_t + inset_b))
+        gapped[hwnd] = (new_x, new_y, new_w, new_h)
+
+    return gapped
+
+
+def _fit_placements_to_aspect_ratios(
+    placements: dict[int, tuple[int, int, int, int]],
+    aspect_ratios: dict[int, float],
+) -> dict[int, tuple[int, int, int, int]]:
+    """Fit window rects into slots while preserving per-window aspect ratio."""
+    fitted: dict[int, tuple[int, int, int, int]] = {}
+    for hwnd, (x, y, w, h) in placements.items():
+        aspect = aspect_ratios.get(hwnd)
+        if aspect is None or aspect <= 0 or w <= 0 or h <= 0:
+            fitted[hwnd] = (x, y, max(1, w), max(1, h))
+            continue
+
+        slot_aspect = (w / h) if h > 0 else aspect
+        if slot_aspect > aspect:
+            # Slot is wider than target aspect: limit by height.
+            fit_h = h
+            fit_w = max(1, int(round(fit_h * aspect)))
+        else:
+            # Slot is taller than target aspect: limit by width.
+            fit_w = w
+            fit_h = max(1, int(round(fit_w / aspect)))
+
+        fit_w = min(w, fit_w)
+        fit_h = min(h, fit_h)
+        fit_x = x
+        fit_y = y
+        fitted[hwnd] = (fit_x, fit_y, fit_w, fit_h)
+
+    return fitted
+
+
+def _compact_rows_horizontally(
+    placements: dict[int, tuple[int, int, int, int]],
+    exclude_hwnds: set[int] | None = None,
+) -> dict[int, tuple[int, int, int, int]]:
+    """Pack windows left-to-right per row to remove inter-column gaps."""
+    exclude = exclude_hwnds or set()
+    compacted = dict(placements)
+
+    rows: dict[int, list[tuple[int, int, int, int, int]]] = {}
+    for hwnd, (x, y, w, h) in placements.items():
+        if hwnd in exclude:
+            continue
+        rows.setdefault(y, []).append((hwnd, x, y, w, h))
+
+    for _, row_windows in rows.items():
+        ordered = sorted(row_windows, key=lambda item: item[1])
+        if not ordered:
+            continue
+
+        cursor_x = ordered[0][1]
+        for hwnd, _, y, w, h in ordered:
+            compacted[hwnd] = (cursor_x, y, w, h)
+            cursor_x += w
+
+    return compacted
+
+
+def _row_groups_from_placements(
+    placements: dict[int, tuple[int, int, int, int]],
+    exclude_hwnds: set[int] | None = None,
+) -> list[list[int]]:
+    """Build per-row window order from planned placements."""
+    exclude = exclude_hwnds or set()
+    rows: dict[int, list[tuple[int, int]]] = {}
+
+    for hwnd, (x, y, _w, _h) in placements.items():
+        if hwnd in exclude:
+            continue
+        rows.setdefault(y, []).append((x, hwnd))
+
+    grouped: list[list[int]] = []
+    for row_y in sorted(rows.keys()):
+        ordered = sorted(rows[row_y], key=lambda item: item[0])
+        if len(ordered) >= 2:
+            grouped.append([hwnd for _x, hwnd in ordered])
+
+    return grouped
+
+
+def _pack_rows_left_with_actual_rects(
+    row_groups: list[list[int]],
+    bounds: tuple[int, int, int, int],
+) -> None:
+    """Close horizontal gaps row-by-row using actual post-snap rects.
+
+    This avoids introducing overlap from planned widths that may differ from
+    final OS-enforced sizes.
+    """
+    for row in row_groups:
+        prev_right: int | None = None
+
+        for hwnd in row:
+            if not win32gui.IsWindow(hwnd):
+                continue
+
+            current = _get_window_rect(hwnd)
+            if current is None:
+                continue
+            cur_x, cur_y, cur_w, cur_h = current
+
+            if prev_right is None:
+                prev_right = cur_x + cur_w
+                continue
+
+            gap = cur_x - prev_right
+            if gap != 0:
+                new_x = prev_right
+                _apply_window_pos_with_retry(
+                    hwnd,
+                    new_x,
+                    cur_y,
+                    cur_w,
+                    cur_h,
+                    bounds=bounds,
+                )
+                updated = _get_window_rect(hwnd)
+                if updated is not None:
+                    cur_x, cur_y, cur_w, cur_h = updated
+
+            prev_right = cur_x + cur_w
 
 
 def _get_window_rect(hwnd: int) -> tuple[int, int, int, int] | None:
@@ -51,12 +280,116 @@ def _is_tiled(hwnds: list[int]) -> bool:
     return tiled_count > len(hwnds) / 2
 
 
+def _compute_master_stack_placements(
+    *,
+    left: int,
+    top: int,
+    width: int,
+    height: int,
+    hwnds: list[int],
+    master_hwnd: int | None,
+    master_ratio: float,
+    master_side: str,
+) -> dict[int, tuple[int, int, int, int]]:
+    """Compute placements for master-stack mode.
+
+    One master window gets the configured ratio of the target area. Remaining
+    windows are arranged in a vertical stack in the non-master region.
+    """
+    if not hwnds:
+        return {}
+
+    if len(hwnds) == 1:
+        return {hwnds[0]: (left, top, width, height)}
+
+    ordered = list(hwnds)
+    if master_hwnd is not None and master_hwnd in ordered:
+        ordered.remove(master_hwnd)
+        ordered.insert(0, master_hwnd)
+
+    master = ordered[0]
+    stack = ordered[1:]
+
+    master_w = int(round(width * master_ratio))
+    master_w = max(1, min(width - 1, master_w))
+    stack_w = width - master_w
+
+    placements: dict[int, tuple[int, int, int, int]] = {}
+    if master_side == "right":
+        placements[master] = (left + stack_w, top, master_w, height)
+        stack_left = left
+    else:
+        placements[master] = (left, top, master_w, height)
+        stack_left = left + master_w
+
+    stack_count = len(stack)
+    if stack_count <= 3:
+        # Small stacks stay in a classic vertical strip.
+        base_h = height // stack_count
+        remainder = height % stack_count
+        cur_y = top
+        for idx, hwnd in enumerate(stack):
+            h = base_h + (1 if idx < remainder else 0)
+            placements[hwnd] = (stack_left, cur_y, stack_w, h)
+            cur_y += h
+    else:
+        # Larger stacks are spread across a grid so windows do not collapse
+        # into tiny heights that can trigger app-side snap/min-size overlap.
+        min_cell_h = 220
+        min_cell_w = 420 if stack_count > 6 else 320
+        max_rows_by_h = max(1, height // min_cell_h)
+        max_cols_by_w = max(1, stack_w // min_cell_w)
+
+        rows = min(stack_count, max_rows_by_h)
+        cols = int(math.ceil(stack_count / rows))
+        if cols > max_cols_by_w:
+            cols = max_cols_by_w
+            rows = int(math.ceil(stack_count / cols))
+        rows = min(rows, max(1, height))
+        cols = int(math.ceil(stack_count / rows))
+
+        col_w = [stack_w // cols] * cols
+        for i in range(stack_w % cols):
+            col_w[i] += 1
+
+        row_h = [height // rows] * rows
+        for i in range(height % rows):
+            row_h[i] += 1
+
+        col_x: list[int] = []
+        x = stack_left
+        for w in col_w:
+            col_x.append(x)
+            x += w
+
+        row_y: list[int] = []
+        y = top
+        for h in row_h:
+            row_y.append(y)
+            y += h
+
+        for idx, hwnd in enumerate(stack):
+            r = idx // cols
+            c = idx % cols
+            placements[hwnd] = (col_x[c], row_y[r], col_w[c], row_h[r])
+
+    return placements
+
+
 def tile_windows(
-    monitors: list[MonitorInfo], hwnds: list[int], mode: str = "grid"
+    monitors: list[MonitorInfo],
+    hwnds: list[int],
+    mode: str = "grid",
+    master_hwnd: int | None = None,
+    master_ratio: float = 0.60,
+    master_side: str = "left",
+    tile_gap_px: int = 4,
+    preserve_aspect_ratio_grid: bool = False,
+    toggle: bool = True,
 ) -> None:
     """Toggles window positions between a grid layout and their original spots."""
 
-    if _is_tiled(hwnds):
+    if toggle and _is_tiled(hwnds):
         logger.info("Reverting windows to original positions.")
         for hwnd, rect in _original_placements.items():
             if win32gui.IsWindow(hwnd):
@@ -73,10 +406,16 @@ def tile_windows(
         return
 
     _original_placements.clear()
+    aspect_ratios: dict[int, float] = {}
     for hwnd in hwnds:
         rect = _get_window_rect(hwnd)
         if rect:
             _original_placements[hwnd] = rect
+            _, _, rw, rh = rect
+            if rh > 0:
+                if hwnd not in _first_seen_aspect_ratios:
+                    _first_seen_aspect_ratios[hwnd] = rw / rh
+                aspect_ratios[hwnd] = _first_seen_aspect_ratios[hwnd]
 
     if len(monitors) > 1:
         min_left = min(m.work_rect[0] for m in monitors)
@@ -90,7 +429,7 @@ def tile_windows(
     left, top, right, bottom = combined_rect
     monitor_w = right - left
     monitor_h = bottom - top
-    unscaled_placements = {}
+    placements: dict[int, tuple[int, int, int, int]] = {}
 
     if mode == "vertical":
         cell_h = monitor_h // count
@@ -98,17 +437,29 @@ def tile_windows(
             x = left
             y = top + i * cell_h
             w = monitor_w
-            h = cell_h
-            unscaled_placements[hwnd] = (x, y, w, h)
+            h = cell_h if i < count - 1 else bottom - y
+            placements[hwnd] = (x, y, w, h)
 
     elif mode == "horizontal":
         cell_w = monitor_w // count
         for i, hwnd in enumerate(hwnds):
             x = left + i * cell_w
             y = top
-            w = cell_w
+            w = cell_w if i < count - 1 else right - x
             h = monitor_h
-            unscaled_placements[hwnd] = (x, y, w, h)
+            placements[hwnd] = (x, y, w, h)
+
+    elif mode == "master-stack":
+        placements = _compute_master_stack_placements(
+            left=left,
+            top=top,
+            width=monitor_w,
+            height=monitor_h,
+            hwnds=hwnds,
+            master_hwnd=master_hwnd,
+            master_ratio=master_ratio,
+            master_side=master_side,
+        )
 
     else:  # grid
         if count == 1:
@@ -145,13 +496,18 @@ def tile_windows(
                 row_heights[row] = max(row_heights[row], new_h)
 
             # Scale to fit monitor height
+            fallback_row_h = max(1, monitor_h // rows)
+            row_heights = [h if h > 0 else fallback_row_h for h in row_heights]
             total_h = sum(row_heights)
             scale = monitor_h / total_h if total_h > 0 else 1.0
 
             placements = {}
             current_y = top
             for r in range(rows):
-                scaled_h = int(row_heights[r] * scale)
+                if r == rows - 1:
+                    scaled_h = bottom - current_y
+                else:
+                    scaled_h = max(1, int(row_heights[r] * scale))
                 for c in range(cols):
                     i = r * cols + c
                     if i >= count:
@@ -162,16 +518,46 @@ def tile_windows(
                     placements[hwnd] = (x, current_y, cell_w, scaled_h)
                 current_y += scaled_h
 
-        _tiled_placements.clear()
-        u_flags = win32con.SWP_NOZORDER | win32con.SWP_NOACTIVATE
-        for hwnd, (x, y, w, h) in placements.items():
-            _tiled_placements[hwnd] = (x, y, w, h)
+    placements = _apply_tile_gap(placements, tile_gap_px)
+    row_groups_for_repack: list[list[int]] = []
 
-            if win32gui.IsWindow(hwnd):
-                if win32gui.IsIconic(hwnd):
-                    win32gui.ShowWindow(hwnd, win32con.SW_RESTORE)
-                    time.sleep(0.05)
-                win32gui.SetWindowPos(hwnd, win32con.HWND_TOP, x, y, w, h, u_flags)
+    if mode == "master-stack":
+        placements = _fit_placements_to_aspect_ratios(placements, aspect_ratios)
+        effective_master = master_hwnd
+        if effective_master not in placements and placements:
+            effective_master = max(
+                placements,
+                key=lambda hwnd: placements[hwnd][2] * placements[hwnd][3],
+            )
+        excluded = {effective_master} if effective_master in placements else set()
+        placements = _compact_rows_horizontally(placements, exclude_hwnds=excluded)
+        row_groups_for_repack = _row_groups_from_placements(
+            placements,
+            exclude_hwnds=excluded,
+        )
+    elif mode == "grid" and preserve_aspect_ratio_grid:
+        placements = _fit_placements_to_aspect_ratios(placements, aspect_ratios)
+        placements = _compact_rows_horizontally(placements)
+        row_groups_for_repack = _row_groups_from_placements(placements)
+
+    for hwnd, (x, y, w, h) in placements.items():
+        if win32gui.IsWindow(hwnd):
+            if win32gui.IsIconic(hwnd):
+                win32gui.ShowWindow(hwnd, win32con.SW_RESTORE)
+                time.sleep(0.05)
+            _apply_window_pos_with_retry(hwnd, x, y, w, h, bounds=combined_rect)
+
+    if row_groups_for_repack:
+        _pack_rows_left_with_actual_rects(row_groups_for_repack, combined_rect)
+
+    _tiled_placements.clear()
+    for hwnd, planned in placements.items():
+        if win32gui.IsWindow(hwnd):
+            actual = _get_window_rect(hwnd)
+            if actual is not None:
+                _tiled_placements[hwnd] = actual
+                continue
+        _tiled_placements[hwnd] = planned
 
     logger.info("Tiling complete. Press hotkey again to revert.")
 
@@ -279,7 +665,7 @@ def cycle_next(manager: WindowManager) -> int | None:
 
     Returns the hwnd of the activated window, or None on failure.
     """
-    windows = manager.get_all_windows()
+    windows = manager.get_windows_in_cycle_order()
     if not windows:
         logger.warning("cycle_next: no tracked windows.")
         return None
@@ -307,7 +693,7 @@ def cycle_prev(manager: WindowManager) -> int | None:
 
     Returns the hwnd of the activated window, or None on failure.
     """
-    windows = manager.get_all_windows()
+    windows = manager.get_windows_in_cycle_order()
     if not windows:
         logger.warning("cycle_prev: no tracked windows.")
         return None
