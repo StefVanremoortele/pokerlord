@@ -618,9 +618,11 @@ def sort_windows(
 
 
 def _activate_window(hwnd: int) -> bool:
-    """Bring *hwnd* to the foreground and center the mouse on it.
+    """Bring *hwnd* to the foreground by clicking its center, then restore the mouse.
 
-    Restores the window first if it is minimized.
+    Saves the current cursor position, moves to the window center, sends a
+    left-click to make the window fully functional, then restores the cursor to
+    its original position.  Restores the window first if it is minimized.
 
     Windows restricts SetForegroundWindow to the current foreground process.
     We work around this by temporarily attaching our thread's input queue to
@@ -646,10 +648,16 @@ def _activate_window(hwnd: int) -> bool:
                 ctypes.windll.user32.AttachThreadInput(shell_tid, cur_tid, False)
         # ---------------------------------------------------------------------
 
+        # Save cursor position, click the window center, then restore.
+        original_pos = win32api.GetCursorPos()
         left, top, right, bottom = win32gui.GetWindowRect(hwnd)
         cx = (left + right) // 2
         cy = (top + bottom) // 2
         win32api.SetCursorPos((cx, cy))
+        win32api.mouse_event(win32con.MOUSEEVENTF_LEFTDOWN, cx, cy, 0, 0)
+        win32api.mouse_event(win32con.MOUSEEVENTF_LEFTUP, cx, cy, 0, 0)
+        win32api.SetCursorPos(original_pos)
+
         return True
     except Exception as exc:
         logger.error("Failed to activate hwnd=%d: %s", hwnd, exc)
@@ -708,5 +716,36 @@ def cycle_prev(manager: WindowManager) -> int | None:
     if _activate_window(target.hwnd):
         manager._update_active_window()
         logger.info("cycle_prev: activated '%s' (hwnd=%d).", target.title, target.hwnd)
+        return target.hwnd
+    return None
+
+
+def activate_window_at_index(manager: WindowManager, index: int) -> int | None:
+    """Bring the window at the given cycle-order index to the foreground.
+
+    index is 0-based. Returns the hwnd on success, None if the index is out
+    of range or activation fails. The caller is responsible for calling
+    manager.update_windows() with a fresh list before this.
+    """
+    windows = manager.get_windows_in_cycle_order()
+    if not windows:
+        logger.warning("activate_window_at_index: no tracked windows.")
+        return None
+    if index < 0 or index >= len(windows):
+        logger.warning(
+            "activate_window_at_index: index %d out of range (0-%d).",
+            index,
+            len(windows) - 1,
+        )
+        return None
+    target = windows[index]
+    if _activate_window(target.hwnd):
+        manager._update_active_window()
+        logger.info(
+            "activate_window_at_index: activated '%s' (hwnd=%d) at index %d.",
+            target.title,
+            target.hwnd,
+            index,
+        )
         return target.hwnd
     return None

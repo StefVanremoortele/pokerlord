@@ -57,6 +57,22 @@ class CommandController:
                 "intent_name": "fold",
                 "parameters": {},
             },
+            "call": {
+                "intent_name": "check_call",
+                "parameters": {},
+            },
+            "check": {
+                "intent_name": "check_call",
+                "parameters": {},
+            },
+            "raise": {
+                "intent_name": "raise_bet",
+                "parameters": {},
+            },
+            "all in": {
+                "intent_name": "all_in",
+                "parameters": {},
+            },
         }
 
         self._action_panel_catalog: dict[str, ActionPanelCommand] = {

@@ -4,6 +4,8 @@ operations."""
 import logging
 import time
 
+import win32gui
+
 from src.config.store import ConfigStore
 from src.windows.manager import (
     list_monitors,
@@ -336,6 +338,14 @@ class TilingService:
                 )
 
             if explicit_retile and tiled_cycle_order:
+                def _pos_key(hwnd: int) -> tuple[int, int]:
+                    try:
+                        left, top, _r, _b = win32gui.GetWindowRect(hwnd)
+                        return (top, left)
+                    except Exception:
+                        return (0, 0)
+
+                tiled_cycle_order.sort(key=_pos_key)
                 self._window_manager.set_cycle_order(tiled_cycle_order)
                 logger.debug(
                     "Updated cycle order with %d windows from tiling run.",

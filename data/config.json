@@ -2,9 +2,9 @@
   "tiling": {
     "mode": "grid",
     "master_ratio": 0.4,
+    "master_side": "left",
     "tile_gap_px": 6,
     "preserve_aspect_ratio_grid": true,
-    "master_side": "left",
     "active_monitor_indices": [
       2
     ],
@@ -20,9 +20,27 @@
   "voice": {
     "enabled": true,
     "model_path": "model",
+    "silence_threshold_ms": 150,
+    "silence_rms_threshold": 500,
     "keyword_map": {
-      "fold": "fold"
+      "fold": "fold",
+      "call": "call",
+      "check": "check",
+      "raise": "raise",
+      "all in": "all in",
+      "push": "all in",
+      "next": "cycle_next",
+      "back": "cycle_prev",
+      "one": "activate_1",
+      "two": "activate_2",
+      "three": "activate_3",
+      "four": "activate_4",
+      "activate_1": "one",
+      "activate_2": "two",
+      "activate_3": "three",
+      "activate_4": "four" 
     },
+    "commands": {},
     "overlay": {
       "enabled": true,
       "duration_seconds": 3,

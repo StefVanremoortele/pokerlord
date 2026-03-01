@@ -16,6 +16,7 @@ from PyQt6.QtWidgets import QApplication
 import keyboard
 
 from src.app_state import AppState
+from src.actions.keystroke import KeystrokeAction
 from src.actions.planner import plan_command
 from src.commands.controller import CommandController
 from src.commands.action_panel import ActionPanelCommandInvoker
@@ -31,7 +32,7 @@ from src.voice.runtime import VoiceRuntime
 from src.voice.speech_decoder import FinalRecognition, resolve_model_path
 from src.windows.dispatcher import dispatch as dispatch_keystroke
 from src.windows.manager import list_windows, list_monitors, MonitorInfo
-from src.windows.operations import cycle_next, cycle_prev, tile_windows
+from src.windows.operations import cycle_next, cycle_prev, tile_windows, activate_window_at_index
 
 
 logging.basicConfig(
@@ -257,6 +258,7 @@ def main() -> None:
         test_fold = pyqtSignal()
         voice_final = pyqtSignal(str, float, str)
         voice_error = pyqtSignal(str)
+        activate_at = pyqtSignal(int)
 
     relay = _HotkeyRelay()
 
@@ -295,6 +297,19 @@ def main() -> None:
         except Exception as exc:
             logger.error("Error during cycle-prev: %s", exc)
 
+    @relay.activate_at.connect
+    def _do_activate_at(index: int) -> None:
+        logger.debug("Activate-at hotkey pressed index=%d.", index)
+        try:
+            windows = tiling_service.list_active_platform_windows()
+            app_state.window_manager.update_windows(windows)
+            hwnd = activate_window_at_index(app_state.window_manager, index)
+            if hwnd is not None:
+                active_border.set_target(hwnd)
+                tiling_service.retile_after_focus_change()
+        except Exception as exc:
+            logger.error("Error during activate-at index=%d: %s", index, exc)
+
     @relay.test_fold.connect
     def _do_test_fold() -> None:
         logger.debug("Test fold hotkey pressed.")
@@ -306,6 +321,7 @@ def main() -> None:
     voice_runtime: VoiceRuntime | None = None
     voice_dispatch_enabled = False
     voice_keyword_map: dict[str, str] = {}
+    voice_commands: dict[str, str] = {}
     last_voice_signature: str | None = None
     last_voice_signature_ts = 0.0
 
@@ -318,7 +334,14 @@ def main() -> None:
 
         normalized_text = CommandController.normalize_text(text)
         command_id = voice_keyword_map.get(normalized_text)
-        match_state = "matched" if command_id is not None else "unmatched"
+        direct_keystroke = (
+            voice_commands.get(normalized_text) if command_id is None else None
+        )
+        match_state = (
+            "matched"
+            if command_id is not None or direct_keystroke is not None
+            else "unmatched"
+        )
 
         logger.info(
             "voice_overlay_event should_show=%s state=%s text=%r",
@@ -344,14 +367,15 @@ def main() -> None:
             logger.info("voice_match result=skipped reason=voice_disabled")
             return
 
-        if command_id is None:
+        if command_id is None and direct_keystroke is None:
             logger.info("voice_match result=no-match text=%r", normalized_text)
             return
 
         logger.info(
-            "voice_match result=match text=%r command_id=%s",
+            "voice_match result=match text=%r command_id=%s direct_keystroke=%s",
             normalized_text,
             command_id,
+            direct_keystroke,
         )
 
         if (
@@ -366,6 +390,60 @@ def main() -> None:
 
         last_voice_signature = signature
         last_voice_signature_ts = recognized_ts
+
+        # --- Direct voice→keystroke command (bypasses command pipeline) ---
+        if direct_keystroke is not None:
+            windows = tiling_service.list_active_platform_windows()
+            app_state.window_manager.update_windows(windows)
+            action = KeystrokeAction(keystrokes=[direct_keystroke])
+            result = dispatch_keystroke(action, app_state.window_manager)
+            logger.info(
+                "voice_direct_dispatch keyword=%r keystroke=%s status=%s reason=%s",
+                normalized_text,
+                direct_keystroke,
+                result.status,
+                result.reason,
+            )
+            return
+
+        # --- Window management voice commands --------------------------------
+        if command_id == "cycle_next":
+            relay.cycle_fwd.emit()
+            logger.info("voice_dispatch command_id=cycle_next outcome=emitted")
+            return
+        if command_id == "cycle_prev":
+            relay.cycle_bwd.emit()
+            logger.info("voice_dispatch command_id=cycle_prev outcome=emitted")
+            return
+        if command_id == "tile_windows":
+            relay.tile.emit()
+            logger.info("voice_dispatch command_id=tile_windows outcome=emitted")
+            return
+        for _i in range(1, 10):
+            if command_id == f"activate_{_i}":
+                relay.activate_at.emit(_i - 1)
+                logger.info(
+                    "voice_dispatch command_id=%s outcome=emitted index=%d",
+                    command_id,
+                    _i - 1,
+                )
+                return
+
+        # --- Action panel command (cycle_next, cycle_prev, tile_windows) ---
+        if command_id is not None and action_panel_invoker is not None:
+            if command_controller.get_action_panel_command(command_id) is not None:
+                ap_result = action_panel_invoker.invoke(
+                    command_id=command_id,
+                    confirmation_state="not_required",
+                    actor_id="voice",
+                )
+                logger.info(
+                    "voice_dispatch command_id=%s outcome=%s reason=%s",
+                    command_id,
+                    ap_result.status,
+                    ap_result.message,
+                )
+                return
 
         if command_controller is None:
             logger.error(
@@ -433,11 +511,29 @@ def main() -> None:
                 str(voice_section.get("model_path", "")).strip(),
                 os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
             )
+            silence_threshold_ms = int(voice_section.get("silence_threshold_ms", 250))
+            silence_rms_threshold = int(voice_section.get("silence_rms_threshold", 500))
+
+            # Direct voice→keystroke commands (bypass command pipeline).
+            raw_commands = voice_section.get("commands", {})
+            if not isinstance(raw_commands, dict):
+                raise VoiceConfigurationError("voice.commands must be an object.")
+            for word, keystroke in raw_commands.items():
+                norm = CommandController.normalize_text(str(word))
+                if norm:
+                    voice_commands[norm] = str(keystroke)
+
+            # Build vocabulary from both keyword_map and direct commands.
+            all_keywords = list(voice_keyword_map.keys()) + list(voice_commands.keys())
+            vocabulary = all_keywords if all_keywords else None
 
             voice_runtime = VoiceRuntime(
                 model_path=model_path,
                 on_final=_on_voice_final,
                 on_runtime_error=_on_voice_runtime_error,
+                silence_threshold_ms=silence_threshold_ms,
+                silence_rms_threshold=silence_rms_threshold,
+                vocabulary=vocabulary,
             )
             voice_runtime.start()
             voice_dispatch_enabled = True
@@ -470,6 +566,13 @@ def main() -> None:
         if cycle_prev_key:
             keyboard.add_hotkey(cycle_prev_key, relay.cycle_bwd.emit)
             logger.info("Registered cycle-prev hotkey: %s", cycle_prev_key)
+
+        for i in range(1, 10):
+            key = global_binds.get(f"activate_{i}")
+            if key:
+                idx = i - 1  # convert to 0-based
+                keyboard.add_hotkey(key, lambda x=idx: relay.activate_at.emit(x))
+                logger.info("Registered activate-%d hotkey: %s", i, key)
 
         keyboard.add_hotkey("ctrl+q", relay.test_fold.emit)
         logger.info("Registered test fold hotkey: ctrl+q")

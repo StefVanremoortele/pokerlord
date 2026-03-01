@@ -75,35 +75,27 @@ def _get_vk_code(key: str) -> int | None:
 
 
 def _send_key(hwnd: int, key: str) -> None:
-    """Send a single key to *hwnd* with a foreground-input fallback."""
+    """Send a single key to *hwnd* via foreground input."""
     vk = _get_vk_code(key)
     if vk is None:
         logger.warning("Unknown key %r — skipping.", key)
         return
 
-    # Try legacy PostMessage first.
-    # lParam for WM_KEYDOWN: repeat=1, scan=0, previous=up, transition=down
-    win32api.PostMessage(hwnd, win32con.WM_KEYDOWN, vk, 0x00000001)
-    # lParam for WM_KEYUP:   repeat=1, scan=0, previous=down, transition=up
-    win32api.PostMessage(hwnd, win32con.WM_KEYUP, vk, 0xC0000001)
-
-    # Many apps ignore posted messages; fallback to foreground input.
     if _focus_window(hwnd):
         _release_modifiers()
         time.sleep(0.08)
         _send_input_key(vk)
         logger.debug(
-            "Sent key %r (vk=0x%02X) to hwnd=%d via PostMessage + keybd_event.",
+            "Sent key %r (vk=0x%02X) to hwnd=%d via keybd_event.",
             key,
             vk,
             hwnd,
         )
     else:
-        logger.debug(
-            "Sent key %r (vk=0x%02X) to hwnd=%d via PostMessage only (focus failed).",
-            key,
-            vk,
+        logger.warning(
+            "Could not focus hwnd=%d — key %r not sent.",
             hwnd,
+            key,
         )
 
 

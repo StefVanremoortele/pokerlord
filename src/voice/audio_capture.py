@@ -23,7 +23,7 @@ class MicrophoneAudioCapture:
         sample_rate: int = 16000,
         channels: int = 1,
         dtype: str = "int16",
-        blocksize: int = 4000,
+        blocksize: int = 800,
     ) -> None:
         self.sample_rate = sample_rate
         self.channels = channels

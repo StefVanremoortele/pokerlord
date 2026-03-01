@@ -22,9 +22,12 @@ DEFAULT_CONFIG: dict = {
     "voice": {
         "enabled": False,
         "model_path": "model",
+        "silence_threshold_ms": 250,
+        "silence_rms_threshold": 500,
         "keyword_map": {
             "fold": "fold",
         },
+        "commands": {},
         "overlay": {
             "enabled": False,
             "duration_seconds": 3,

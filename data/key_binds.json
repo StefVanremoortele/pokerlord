@@ -2,7 +2,16 @@
     "global": {
         "tile_windows": "ctrl+shift+t",
         "cycle_next": "F5",
-        "cycle_prev": "F6"
+        "cycle_prev": "F6",
+        "activate_1": "shift+f1",
+        "activate_2": "shift+f2",
+        "activate_3": "shift+f3",
+        "activate_4": "shift+f4",
+        "activate_5": "shift+f5",
+        "activate_6": "shift+f6",
+        "activate_7": "shift+f7",
+        "activate_8": "shift+f8",
+        "activate_9": "shift+f9"
     },
     "pokerstars": {
         "fold": "f",
@@ -22,8 +31,10 @@
     },
     "ggpoker": {
         "fold": "F1",
-        "check_call": "q",
-        "raise_bet": "r",
+        "check": "F2",
+        "check_call": "F2",
+        "raise": "F3",
+        "raise_bet": "F3",
         "bet_sizing": {
             "2x": "1",
             "3x": "2",
