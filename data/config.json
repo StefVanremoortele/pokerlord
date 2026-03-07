@@ -6,7 +6,7 @@
     "tile_gap_px": 6,
     "preserve_aspect_ratio_grid": true,
     "active_monitor_indices": [
-      2
+      0
     ],
     "default_window_size": [
       400,
@@ -15,7 +15,7 @@
   },
   "active_window_border": {
     "color": "#000080",
-    "thickness": 8
+    "thickness": 5
   },
   "voice": {
     "enabled": true,
@@ -56,16 +56,20 @@
   ],
   "platforms": {
     "pokerstars": {
-      "window_title_substring": "PokerStars"
+      "main_process_title_substring": "PokerStars",
+      "window_title_substring": ""
     },
     "ggpoker": {
-      "window_title_substring": ": Buy-in"
+      "main_process_title_substring": "GGPoker",
+      "window_title_substring": ""
     },
     "unibet": {
-      "window_title_substring": "unibetstring"
+      "main_process_title_substring": "Unibet",
+      "window_title_substring": ""
     },
     "coinpoker": {
-      "window_title_substring": "coinpokerstr"
+      "main_process_title_substring": "CoinPoker",
+      "window_title_substring": ""
     }
   }
 }

@@ -10,6 +10,7 @@ from src.config.store import ConfigStore
 from src.windows.manager import (
     list_monitors,
     list_windows,
+    list_windows_by_parent_process,
     MonitorInfo,
     Window,
     WindowManager,
@@ -171,8 +172,16 @@ class TilingService:
     def list_active_platform_windows(self) -> list:
         """Enumerate all visible windows for every active platform.
 
+        For each active platform the lookup strategy is chosen in this order:
+        1. ``main_process_title_substring`` — finds the launcher/lobby window by
+           title, then returns all visible windows owned by its *child processes*
+           (the launcher itself is excluded because it lives in the parent PID).
+        2. ``window_title_substring`` — legacy title-substring filter applied
+           directly to every top-level window (fallback when the child-process
+           approach is not configured).
+
         Returns an empty list if no active platforms are configured or none
-        have a window_title_substring set.
+        have either field set.
         """
         active_platform_ids = self._config_store.get("active_platforms", [])
         platforms = self._config_store.get("platforms", {})
@@ -183,13 +192,36 @@ class TilingService:
             if not platform_config:
                 logger.warning("No config found for platform '%s'.", platform_id)
                 continue
+
+            main_title = platform_config.get("main_process_title_substring")
             substring = platform_config.get("window_title_substring")
-            if not substring:
+            platform_windows: list = []
+
+            if main_title:
+                logger.debug(
+                    "Platform '%s': using process-tree discovery (main_process_title_substring=%r).",
+                    platform_id,
+                    main_title,
+                )
+                platform_windows = list_windows_by_parent_process(main_title)
+                if not platform_windows and substring:
+                    logger.debug(
+                        "Platform '%s': process-tree returned 0 windows; "
+                        "falling back to window_title_substring=%r.",
+                        platform_id,
+                        substring,
+                    )
+                    platform_windows = list_windows(title_substring=substring)
+            elif substring:
+                platform_windows = list_windows(title_substring=substring)
+            else:
                 logger.warning(
-                    "Platform '%s' has no 'window_title_substring' set.", platform_id
+                    "Platform '%s' has neither 'main_process_title_substring' "
+                    "nor 'window_title_substring' set.",
+                    platform_id,
                 )
                 continue
-            platform_windows = list_windows(title_substring=substring)
+
             all_windows.extend(
                 [
                     Window(

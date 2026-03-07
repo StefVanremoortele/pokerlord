@@ -686,7 +686,7 @@ def cycle_next(manager: WindowManager) -> int | None:
         target = windows[(idx + 1) % len(windows)]
 
     if _activate_window(target.hwnd):
-        manager._update_active_window()
+        manager.set_active_hwnd(target.hwnd)
         logger.info("cycle_next: activated '%s' (hwnd=%d).", target.title, target.hwnd)
         return target.hwnd
     return None
@@ -714,7 +714,7 @@ def cycle_prev(manager: WindowManager) -> int | None:
         target = windows[(idx - 1) % len(windows)]
 
     if _activate_window(target.hwnd):
-        manager._update_active_window()
+        manager.set_active_hwnd(target.hwnd)
         logger.info("cycle_prev: activated '%s' (hwnd=%d).", target.title, target.hwnd)
         return target.hwnd
     return None
@@ -740,7 +740,7 @@ def activate_window_at_index(manager: WindowManager, index: int) -> int | None:
         return None
     target = windows[index]
     if _activate_window(target.hwnd):
-        manager._update_active_window()
+        manager.set_active_hwnd(target.hwnd)
         logger.info(
             "activate_window_at_index: activated '%s' (hwnd=%d) at index %d.",
             target.title,

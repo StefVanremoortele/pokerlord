@@ -1,5 +1,7 @@
 """Window and monitor discovery."""
 
+import ctypes
+import ctypes.wintypes
 import logging
 import sys
 import time
@@ -9,6 +11,7 @@ from typing import Any
 import win32api
 import win32con
 import win32gui
+import win32process
 
 logger = logging.getLogger(__name__)
 
@@ -138,10 +141,42 @@ class WindowManager:
         """
         self._windows = {w.hwnd: w for w in ordered}
 
+    def set_active_hwnd(self, hwnd: int) -> None:
+        """Directly record hwnd as the active window without querying the OS.
+
+        Used after an explicit activation (cycle_next etc.) where the OS
+        foreground-window state may lag behind the actual activation call.
+        No-ops if hwnd is not currently tracked.
+        """
+        if hwnd not in self._windows:
+            return
+        now = time.time()
+        self._active_hwnd = hwnd
+        for h, window in self._windows.items():
+            last_focused = window.last_focused
+            if h == hwnd:
+                last_focused = now
+            self._windows[h] = Window(
+                hwnd=window.hwnd,
+                title=window.title,
+                platform=window.platform,
+                is_active=(h == hwnd),
+                last_focused=last_focused,
+            )
+        logger.debug(
+            "set_active_hwnd: hwnd=%d title=%r",
+            hwnd,
+            self._windows[hwnd].title,
+        )
+
     def _update_active_window(self) -> None:
         """Sync is_active flags with the current OS foreground window."""
         try:
             active_hwnd = win32gui.GetForegroundWindow()
+            if active_hwnd == 0:
+                # GetForegroundWindow returns 0 during brief OS focus transitions.
+                # Preserve whatever active state is currently tracked.
+                return
             if active_hwnd in self._windows:
                 now = time.time()
                 active_changed = self._active_hwnd != active_hwnd
@@ -251,4 +286,156 @@ def list_windows(title_substring: str | None = None) -> list[Window]:
 
     win32gui.EnumWindows(_window_enum_callback, None)
     logger.debug("Discovered %d selectable windows.", len(windows))
+    return windows
+
+
+# ---------------------------------------------------------------------------
+# Process-tree based window discovery
+# ---------------------------------------------------------------------------
+
+_TH32CS_SNAPPROCESS = 0x00000002
+
+
+class _PROCESSENTRY32(ctypes.Structure):
+    _fields_ = [
+        ("dwSize", ctypes.wintypes.DWORD),
+        ("cntUsage", ctypes.wintypes.DWORD),
+        ("th32ProcessID", ctypes.wintypes.DWORD),
+        ("th32DefaultHeapID", ctypes.POINTER(ctypes.c_ulong)),
+        ("th32ModuleID", ctypes.wintypes.DWORD),
+        ("cntThreads", ctypes.wintypes.DWORD),
+        ("th32ParentProcessID", ctypes.wintypes.DWORD),
+        ("pcPriClassBase", ctypes.c_long),
+        ("dwFlags", ctypes.wintypes.DWORD),
+        ("szExeFile", ctypes.c_char * 260),
+    ]
+
+
+def _get_child_process_ids(parent_pid: int) -> list[int]:
+    """Return PIDs of all immediate child processes of parent_pid."""
+    child_pids: list[int] = []
+    snapshot = ctypes.windll.kernel32.CreateToolhelp32Snapshot(
+        _TH32CS_SNAPPROCESS, 0
+    )
+    # INVALID_HANDLE_VALUE is 0xFFFFFFFF; as a signed HANDLE it comes back as -1
+    if snapshot == ctypes.c_void_p(-1).value:
+        logger.error("CreateToolhelp32Snapshot failed (INVALID_HANDLE_VALUE).")
+        return child_pids
+
+    entry = _PROCESSENTRY32()
+    entry.dwSize = ctypes.sizeof(_PROCESSENTRY32)
+    try:
+        if ctypes.windll.kernel32.Process32First(snapshot, ctypes.byref(entry)):
+            while True:
+                if entry.th32ParentProcessID == parent_pid:
+                    child_pids.append(entry.th32ProcessID)
+                if not ctypes.windll.kernel32.Process32Next(
+                    snapshot, ctypes.byref(entry)
+                ):
+                    break
+    finally:
+        ctypes.windll.kernel32.CloseHandle(snapshot)
+
+    return child_pids
+
+
+def list_windows_by_parent_process(parent_title_substring: str) -> list[Window]:
+    """Enumerate table windows belonging to the same process as the platform launcher.
+
+    Locates the launcher/lobby window(s) whose title contains
+    parent_title_substring, then returns all other visible, non-minimised
+    windows that share the same process OR belong to any of its child processes.
+    The matched launcher window(s) themselves are excluded by HWND.
+
+    This handles both architectures:
+    - Single-process clients (e.g. GGPoker): tables live in the same process as
+      the lobby; child-process enumeration yields nothing, but same-PID sibling
+      windows are returned after excluding the lobby HWND.
+    - Multi-process clients: child-process windows are included in addition to
+      any same-PID siblings.
+
+    Args:
+        parent_title_substring: Case-insensitive substring identifying the
+            platform's launcher / lobby window.
+
+    Returns:
+        list[Window]: Discovered table windows.
+    """
+    # Map launcher hwnd -> pid for every window matching the title pattern.
+    launcher_hwnds: set[int] = set()
+    launcher_pids: set[int] = set()
+
+    def _find_launcher(hwnd: int, _: Any) -> None:
+        if not win32gui.IsWindowVisible(hwnd):
+            return
+        title = win32gui.GetWindowText(hwnd)
+        if parent_title_substring.lower() in title.lower():
+            try:
+                _, pid = win32process.GetWindowThreadProcessId(hwnd)
+                launcher_hwnds.add(hwnd)
+                launcher_pids.add(pid)
+            except Exception as exc:
+                logger.warning(
+                    "GetWindowThreadProcessId failed for hwnd=%d: %s", hwnd, exc
+                )
+
+    try:
+        win32gui.EnumWindows(_find_launcher, None)
+    except Exception as exc:
+        logger.error(
+            "EnumWindows failed while searching for launcher %r: %s",
+            parent_title_substring,
+            exc,
+        )
+        return []
+
+    if not launcher_pids:
+        logger.debug(
+            "No launcher window found for pattern %r.", parent_title_substring
+        )
+        return []
+
+    # Allowed PIDs = launcher PIDs themselves + any child PIDs.
+    allowed_pids: set[int] = set(launcher_pids)
+    for ppid in launcher_pids:
+        allowed_pids.update(_get_child_process_ids(ppid))
+
+    windows: list[Window] = []
+
+    def _collect_windows(hwnd: int, _: Any) -> None:
+        if hwnd in launcher_hwnds:
+            return  # exclude the launcher window(s) themselves
+        if not win32gui.IsWindowVisible(hwnd):
+            return
+        if win32gui.IsIconic(hwnd):
+            return
+        title = win32gui.GetWindowText(hwnd)
+        if not title:
+            return
+        ex_style = win32gui.GetWindowLong(hwnd, win32con.GWL_EXSTYLE)
+        if ex_style & win32con.WS_EX_TOOLWINDOW:
+            return
+        try:
+            _, pid = win32process.GetWindowThreadProcessId(hwnd)
+        except Exception:
+            return
+        if pid in allowed_pids:
+            windows.append(Window(hwnd=hwnd, title=title))
+
+    try:
+        win32gui.EnumWindows(_collect_windows, None)
+    except Exception as exc:
+        logger.error(
+            "EnumWindows failed while collecting windows (pattern=%r): %s",
+            parent_title_substring,
+            exc,
+        )
+        return []
+
+    logger.debug(
+        "Discovered %d windows for launcher pattern %r (launcher_pids=%s).",
+        len(windows),
+        parent_title_substring,
+        launcher_pids,
+    )
     return windows

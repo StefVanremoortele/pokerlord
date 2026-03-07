@@ -14,9 +14,9 @@
         "activate_9": "shift+f9"
     },
     "pokerstars": {
-        "fold": "f",
-        "check_call": "c",
-        "raise_bet": "r",
+        "fold": "F1",
+        "check_call": "F2",
+        "raise_bet": "F3",
         "bet_sizing": {
             "2x": "1",
             "3x": "2",
@@ -48,9 +48,9 @@
         "auto_fold": "F6"
     },
     "unibet": {
-        "fold": "f",
-        "check_call": "c",
-        "raise_bet": "r",
+        "fold": "F1",
+        "check_call": "F2",
+        "raise_bet": "F3",
         "bet_sizing": {
             "2x": "1",
             "3x": "2",
